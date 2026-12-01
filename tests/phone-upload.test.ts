@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
+import vm from "node:vm";
+import { buildMobileHtml } from "../src/server/phone-mobile-ui.ts";
 import {
 	buildPhoneTunnelUploadUrl,
 	buildPhoneUploadUrl,
@@ -505,5 +507,176 @@ describe("phone upload cross-network tunnel support", () => {
 		await warmPhoneUploadTunnel({ interfaces: wifiB, tunnelSpawner: spawner });
 		assert.equal(spawnCount, 2);
 		assert.equal(closedCount, 1);
+	});
+});
+
+describe("mobile companion Markdown tables and flashcard rating safeguards", () => {
+	it("parses mobile HTML script cleanly and renders Markdown tables, inline code, math, and ordered lists", () => {
+		const html = buildMobileHtml("/p/tok/upload");
+		const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+		assert.equal(scriptMatches.length, 1);
+		const scriptBody = scriptMatches[0]![1]!;
+		assert.doesNotThrow(() => new Function(scriptBody), "mobile script must stay syntactically valid ES5");
+
+		for (const marker of ["pollGen", "companionSeq", "ratingInFlight", "forceCollapse", ".table-wrap", ".rate-btn:disabled"]) {
+			assert.ok(html.includes(marker), `expected mobile HTML to include safeguard ${marker}`);
+		}
+
+		// Extract escapeHtml through renderRichMath cleanly to exercise the exact mobile parser.
+		const fnStart = scriptBody.indexOf("function escapeHtml(");
+		const fnEnd = scriptBody.indexOf("function fetchWithTimeout(");
+		assert.ok(fnStart >= 0 && fnEnd > fnStart);
+		const parserChunk = scriptBody.slice(fnStart, fnEnd);
+		const sandbox = { window: {} as Record<string, unknown>, katexFallbackUsed: false };
+		const renderRichMath = vm.runInNewContext(
+			`(function () {\n${parserChunk}\nreturn renderRichMath;\n})()`,
+			sandbox,
+		) as (raw: string) => string;
+
+		const tableMd = [
+			"Có hai dòng đều dùng `.resolve()`, song **thứ được resolve khác nhau**:",
+			"",
+			"| Biểu thức | Nó bắt đầu từ đâu? |",
+			"|---|---|",
+			"| `args.config.resolve()` | Đường dẫn bạn gõ; nếu tương đối thì tính từ thư mục đang đứng. |",
+			"| `Path(__file__).resolve().parents[1]` | Đường dẫn của chính `common.py`; lấy thư mục `src`, rồi lên gốc repo. |",
+		].join("\n");
+		const renderedTable = renderRichMath(tableMd);
+		assert.match(renderedTable, /<div class='table-wrap'><table><thead><tr><th>Biểu thức<\/th><th>Nó bắt đầu từ đâu\?<\/th><\/tr><\/thead><tbody>/);
+		assert.match(renderedTable, /<td><code>args\.config\.resolve\(\)<\/code><\/td>/);
+		assert.match(renderedTable, /<td><code>Path\(__file__\)\.resolve\(\)\.parents\[1\]<\/code><\/td>/);
+		assert.ok(!renderedTable.includes("|---|"), "table separator must not leak into raw text");
+		assert.ok(!renderedTable.includes("<em>"), "underscores inside inline code must not turn into <em>");
+
+		const richFeatures = renderRichMath([
+			"| Col A | Col B | Col C |",
+			"|:---|:---:|---:|",
+			"| left \\| pipe | `$|x|$` | right |",
+			"",
+			"1. Bước một",
+			"2. Bước hai",
+			"",
+			"---",
+			"",
+			"```python\r\nprint(1)\r\n```",
+		].join("\r\n"));
+		assert.match(richFeatures, /<th style='text-align:center'>Col B<\/th>/);
+		assert.match(richFeatures, /<th style='text-align:right'>Col C<\/th>/);
+		assert.match(richFeatures, /<td style='text-align:left'>left \| pipe<\/td>/);
+		assert.match(richFeatures, /<td style='text-align:center'><code>\$\|x\|\$<\/code><\/td>/);
+		assert.match(richFeatures, /<ol><li>Bước một<\/li><li>Bước hai<\/li><\/ol>/);
+		assert.match(richFeatures, /<hr class='rich-hr' \/>/);
+		assert.match(richFeatures, /<pre>print\(1\)<\/pre>/);
+	});
+
+	it("wraps bare math statements and advances flashcards cleanly via HTTP POST /companion/rate", async () => {
+		const dir = makeTempDir();
+		const fcFile = path.join(dir, "flashcards.json");
+		const examPrepFile = path.join(dir, "exam-prep.json");
+		const plannerFile = path.join(dir, "planner.json");
+		const chatsDir = path.join(dir, "chats");
+		fs.mkdirSync(chatsDir, { recursive: true });
+
+		const pastDue = Date.now() - 3600_000;
+		fs.writeFileSync(
+			fcFile,
+			JSON.stringify({
+				version: 1,
+				revision: 1,
+				settings: { dayStart: 4 },
+				decks: [],
+				propositions: {
+					prop_due: {
+						id: "prop_due",
+						name: "Inverse Adjugate",
+						statement: "Cho ma trận A, ta có C^T = D A^(-1).",
+						cues: [{ id: "cue_1", question: "Tích bằng $C^T$?", answer: "$D A^{-1}$", latestRating: 1 }],
+						schedule: {
+							due: pastDue,
+							stability: 0.2,
+							difficulty: 6.4,
+							elapsed_days: 0,
+							scheduled_days: 0,
+							reps: 1,
+							lapses: 0,
+							learning_steps: 0,
+							state: 1,
+							last_review: pastDue - 60_000,
+						},
+						learningCueId: "cue_1",
+						firstReviewedAt: pastDue - 60_000,
+						version: 1,
+					},
+					prop_new: {
+						id: "prop_new",
+						name: "Next Card",
+						statement: "Next statement",
+						cues: [{ id: "cue_2", question: "Next Q?", answer: "Next A", latestRating: null }],
+						schedule: { due: 0, stability: 0, difficulty: 0, elapsed_days: 0, scheduled_days: 0, reps: 0, lapses: 0, state: 0 },
+						version: 1,
+					},
+				},
+				reviews: [],
+			}),
+			"utf8",
+		);
+
+		const session = await createPhoneUploadSession({
+			host: "127.0.0.1",
+			attachmentsDir: dir,
+			flashcardsFile: fcFile,
+			examPrepFile,
+			plannerFile,
+			chatsDir,
+		});
+		const base = `http://127.0.0.1:${session.port}/p/${encodeURIComponent(session.token)}`;
+
+		const stateRes = await fetch(`${base}/companion`);
+		assert.equal(stateRes.status, 200);
+		const stateJson = (await stateRes.json()) as {
+			totalDue: number;
+			dueCards: Array<{ propositionId: string; cueId: string; statement: string }>;
+		};
+		assert.equal(stateJson.totalDue, 1);
+		assert.equal(stateJson.dueCards[0]?.propositionId, "prop_due");
+		assert.match(stateJson.dueCards[0]?.statement ?? "", /\$/);
+
+		const badJsonRes = await fetch(`${base}/companion/rate`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: "{not-json",
+		});
+		assert.equal(badJsonRes.status, 400);
+
+		const badRatingRes = await fetch(`${base}/companion/rate`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ propositionId: "prop_due", cueId: "cue_1", rating: 9 }),
+		});
+		assert.equal(badRatingRes.status, 400);
+
+		const rateRes = await fetch(`${base}/companion/rate`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ propositionId: "prop_due", cueId: "cue_1", rating: 3 }),
+		});
+		assert.equal(rateRes.status, 200);
+		const rateJson = (await rateRes.json()) as {
+			ok: boolean;
+			state: { totalDue: number; dueCards: Array<{ propositionId: string }> };
+		};
+		assert.equal(rateJson.ok, true);
+		assert.equal(rateJson.state.totalDue, 0);
+		assert.equal(rateJson.state.dueCards[0]?.propositionId, "prop_new");
+
+		const persisted = JSON.parse(fs.readFileSync(fcFile, "utf8")) as {
+			revision: number;
+			reviews: Array<{ source: string; propositionId: string; rating: number }>;
+		};
+		assert.equal(persisted.revision, 2);
+		assert.equal(persisted.reviews.length, 1);
+		assert.equal(persisted.reviews[0]?.source, "mobile-companion");
+		assert.equal(persisted.reviews[0]?.propositionId, "prop_due");
+		assert.equal(persisted.reviews[0]?.rating, 3);
 	});
 });

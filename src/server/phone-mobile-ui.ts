@@ -176,8 +176,9 @@ export function buildMobileHtml(uploadEndpoint: string): string {
   .fc-q { font-size: 15.5px; font-weight: 500; line-height: 1.55; }
   .fc-a { font-size: 14.5px; line-height: 1.6; padding-top: 14px; border-top: 1px dashed var(--border); }
   .rate-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 12px; }
-  .rate-btn { border: 1px solid var(--border); border-radius: 12px; min-height: 52px; padding: 9px 4px; background: var(--bg); color: var(--fg); font-size: 12.5px; font-weight: 600; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; transition: transform 0.1s; }
+  .rate-btn { border: 1px solid var(--border); border-radius: 12px; min-height: 52px; padding: 9px 4px; background: var(--bg); color: var(--fg); font-size: 12.5px; font-weight: 600; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; transition: transform 0.1s, opacity 0.12s; }
   .rate-btn:active { transform: scale(0.96); }
+  .rate-btn:disabled { opacity: 0.45; cursor: not-allowed; }
   .rate-btn small { font-family: var(--font-mono); font-size: 10px; color: var(--muted); font-weight: 500; }
   .rate-1 { border-color: color-mix(in srgb, var(--error) 45%, var(--border)); background: color-mix(in srgb, var(--error) 6%, var(--bg)); }
   .rate-2 { border-color: color-mix(in srgb, var(--warning) 45%, var(--border)); background: color-mix(in srgb, var(--warning) 6%, var(--bg)); }
@@ -189,19 +190,29 @@ export function buildMobileHtml(uploadEndpoint: string): string {
   .session-meta { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); display: flex; gap: 6px; align-items: center; margin-top: 3px; }
   .session-snippet { font-size: 12.5px; color: var(--muted); margin-top: 6px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .msg-list { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 10px; margin: 12px 0; max-height: 54dvh; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
-  .msg { min-width: 0; max-width: 100%; padding: 11px 13px; border-radius: 14px; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; word-break: break-word; border: 1px solid var(--border); }
+  .msg { min-width: 0; max-width: 100%; padding: 11px 13px; border-radius: 14px; font-size: 14px; line-height: 1.55; overflow-wrap: break-word; word-break: normal; border: 1px solid var(--border); }
   .msg.user { background: var(--hover); margin-left: 22px; border-color: color-mix(in srgb, var(--accent) 42%, var(--border)); }
   .msg.assistant { background: var(--card); }
   .msg-role { font-family: var(--font-mono); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 4px; }
   .msg.user .msg-role { color: var(--accent); }
-  .rich { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+  .rich { min-width: 0; max-width: 100%; overflow-wrap: break-word; word-break: normal; }
   .rich p { margin: 0 0 8px; font-size: inherit; }
   .rich p:last-child { margin-bottom: 0; }
   .rich strong { color: var(--ink-strong); font-weight: 700; }
-  .rich code { font-family: var(--font-mono); font-size: 0.88em; color: var(--ink-code); background: var(--bg); padding: 1px 4px; border-radius: 4px; border: 1px solid var(--border); }
+  .rich code { font-family: var(--font-mono); font-size: 0.88em; color: var(--ink-code); background: var(--bg); padding: 1px 4px; border-radius: 4px; border: 1px solid var(--border); overflow-wrap: anywhere; }
   .rich pre { font-family: var(--font-mono); font-size: 12px; background: var(--bg); padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); max-width: 100%; overflow-x: auto; margin: 6px 0; }
   .rich ul { margin: 4px 0 8px 18px; padding: 0; }
+  .rich ol { margin: 4px 0 8px 20px; padding: 0; }
   .rich li { margin-bottom: 3px; }
+  .rich hr.rich-hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
+  .rich .table-wrap { width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 8px 0; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+  .rich table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.45; min-width: 240px; }
+  .rich th, .rich td { padding: 8px 10px; border-bottom: 1px solid var(--border); border-right: 1px solid color-mix(in srgb, var(--border) 65%, transparent); text-align: left; vertical-align: top; word-break: normal; overflow-wrap: break-word; }
+  .rich th:last-child, .rich td:last-child { border-right: none; }
+  .rich thead th { background: color-mix(in srgb, var(--card) 88%, var(--bg)); color: var(--ink-strong); font-weight: 700; font-size: 12px; }
+  .rich tbody tr:last-child td { border-bottom: none; }
+  .rich tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--card) 38%, transparent); }
+  .rich td code, .rich th code { font-size: 0.84em; overflow-wrap: anywhere; }
   .rich .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 4px 0; margin: 6px 0; }
   .field, textarea.field, input.field, select.field { width: 100%; border-radius: 11px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); padding: 10px 12px; font-size: 14px; font-family: inherit; outline: none; }
   textarea.field { min-height: 76px; resize: vertical; }
@@ -578,62 +589,139 @@ export function buildMobileHtml(uploadEndpoint: string): string {
       .replace(/'/g, "&#39;");
   }
 
+  var katexFallbackUsed = false;
+
   function renderMathSnippet(tex, displayMode) {
     if (window.katex && typeof window.katex.renderToString === "function") {
       try {
         return window.katex.renderToString(tex, { displayMode: !!displayMode, throwOnError: false, strict: false });
       } catch (e) {}
     }
+    katexFallbackUsed = true;
     return "<code>" + escapeHtml((displayMode ? "$$" : "$") + tex + (displayMode ? "$$" : "$")) + "</code>";
   }
 
   function formatInlineMarkdown(escaped) {
-    var html = escaped;
-    html = html.replace(/\`([^\`\\n]+)\`/g, function (_, code) {
+    var codeTokens = [];
+    var html = String(escaped || "").replace(/\`([^\`\\n]+)\`/g, function (_, code) {
       var parts = code.split(String.fromCharCode(92)).join("/").split("/");
+      var rendered;
       if (parts.indexOf("attachments") >= 0) {
         var base = parts[parts.length - 1] || code;
-        return "<code>&#128206; " + base + "</code>";
+        rendered = "<code>&#128206; " + base + "</code>";
+      } else {
+        rendered = "<code>" + code + "</code>";
       }
-      return "<code>" + code + "</code>";
+      var token = "@@C_" + codeTokens.length + "_C@@";
+      codeTokens.push(rendered);
+      return token;
     });
     html = html.replace(/\\*\\*([^*\\n]+)\\*\\*/g, "<strong>$1</strong>");
     html = html.replace(/\\*([^*\\n]+)\\*/g, "<em>$1</em>");
+    for (var i = 0; i < codeTokens.length; i++) {
+      html = html.split("@@C_" + i + "_C@@").join(codeTokens[i]);
+    }
     return html;
   }
 
+  function isTableSeparatorLine(trimmed) {
+    return /^\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)+\\|?$/.test(trimmed) ||
+      /^\\|\\s*:?-{2,}:?\\s*\\|$/.test(trimmed);
+  }
+
+  function splitTableCells(line) {
+    var s = String(line || "").trim();
+    if (s.charAt(0) === "|") s = s.slice(1);
+    if (s.length > 0 && s.charAt(s.length - 1) === "|") {
+      var bs = 0;
+      for (var j = s.length - 2; j >= 0 && s.charAt(j) === "\\\\"; j--) bs++;
+      if (bs % 2 === 0) s = s.slice(0, -1);
+    }
+    var cells = [];
+    var cur = "";
+    var inCode = false;
+    for (var i = 0; i < s.length; i++) {
+      var ch = s.charAt(i);
+      if (ch === "\\\\" && i + 1 < s.length && s.charAt(i + 1) === "|" && !inCode) {
+        cur += "|";
+        i++;
+        continue;
+      }
+      if (ch === "\`") {
+        inCode = !inCode;
+        cur += ch;
+        continue;
+      }
+      if (ch === "|" && !inCode) {
+        cells.push(cur.trim());
+        cur = "";
+        continue;
+      }
+      cur += ch;
+    }
+    cells.push(cur.trim());
+    return cells;
+  }
+
+  function parseTableAlignments(sepLine) {
+    var cells = splitTableCells(sepLine);
+    return cells.map(function (c) {
+      var t = c.trim();
+      var left = t.charAt(0) === ":";
+      var right = t.length > 0 && t.charAt(t.length - 1) === ":";
+      if (left && right) return "center";
+      if (right) return "right";
+      if (left) return "left";
+      return "";
+    });
+  }
+
   function renderRichMath(raw) {
-    var src = String(raw || "");
+    var src = String(raw || "").replace(/\\r\\n/g, "\\n");
     if (!src.trim()) return "";
-    var placeholders = [];
-    function hold(html) {
-      var token = "@@M_" + placeholders.length + "_M@@";
-      placeholders.push(html);
+    var blockHolders = [];
+    var inlineHolders = [];
+    function holdBlock(html) {
+      var token = "@@M_" + blockHolders.length + "_M@@";
+      blockHolders.push(html);
+      return token;
+    }
+    function holdInline(html) {
+      var token = "@@I_" + inlineHolders.length + "_I@@";
+      inlineHolders.push(html);
       return token;
     }
 
-    // 1. Protect fenced code blocks
+    // 1. Protect fenced code blocks and inline code spans before math/table parsing
     src = src.replace(/\`\`\`[a-zA-Z0-9_-]*\\n([\\s\\S]*?)\`\`\`/g, function (_, code) {
-      return hold("<pre>" + escapeHtml(code.trim()) + "</pre>");
+      return holdBlock("<pre>" + escapeHtml(code.trim()) + "</pre>");
+    });
+    src = src.replace(/\`([^\`\\n]+)\`/g, function (_, code) {
+      var parts = code.split(String.fromCharCode(92)).join("/").split("/");
+      if (parts.indexOf("attachments") >= 0) {
+        var base = parts[parts.length - 1] || code;
+        return holdInline("<code>&#128206; " + escapeHtml(base) + "</code>");
+      }
+      return holdInline("<code>" + escapeHtml(code) + "</code>");
     });
     // 2. Display math $$...$$ and \\[...\\]
     src = src.replace(/\\$\\$([\\s\\S]+?)\\$\\$/g, function (_, tex) {
-      return hold(renderMathSnippet(tex.trim(), true));
+      return holdBlock(renderMathSnippet(tex.trim(), true));
     });
     src = src.replace(/\\\\\\[([\\s\\S]+?)\\\\\\]/g, function (_, tex) {
-      return hold(renderMathSnippet(tex.trim(), true));
+      return holdBlock(renderMathSnippet(tex.trim(), true));
     });
     // 3. Inline math $...$ and \\(...\\)
     src = src.replace(/\\\\\\(([\\s\\S]+?)\\\\\\)/g, function (_, tex) {
-      return hold(renderMathSnippet(tex.trim(), false));
+      return holdInline(renderMathSnippet(tex.trim(), false));
     });
     src = src.replace(/(^|[^\\\\])\\$([^\\n$]+?)\\$/g, function (_, lead, tex) {
-      return lead + hold(renderMathSnippet(tex.trim(), false));
+      return lead + holdInline(renderMathSnippet(tex.trim(), false));
     });
 
-    var lines = src.replace(/\\r\\n/g, "\\n").split("\\n");
+    var lines = src.split("\\n");
     var out = [];
-    var inList = false;
+    var listTag = null;
     var para = [];
     function flushPara() {
       if (!para.length) return;
@@ -641,7 +729,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
       para = [];
     }
     function closeList() {
-      if (inList) { out.push("</ul>"); inList = false; }
+      if (listTag) { out.push("</" + listTag + ">"); listTag = null; }
     }
 
     for (var i = 0; i < lines.length; i++) {
@@ -658,15 +746,67 @@ export function buildMobileHtml(uploadEndpoint: string): string {
         out.push("<div>" + trimmed + "</div>");
         continue;
       }
-      var listMatch = /^[-*]\\s+(.*)$/.exec(trimmed);
-      if (listMatch) {
+      if (trimmed.indexOf("|") >= 0 && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1].trim())) {
         flushPara();
-        if (!inList) { out.push("<ul>"); inList = true; }
-        out.push("<li>" + formatInlineMarkdown(escapeHtml(listMatch[1])) + "</li>");
+        closeList();
+        var headers = splitTableCells(trimmed);
+        var aligns = parseTableAlignments(lines[i + 1].trim());
+        var colCount = Math.max(headers.length, aligns.length);
+        var tblHtml = "<div class='table-wrap'><table><thead><tr>";
+        for (var hc = 0; hc < colCount; hc++) {
+          var hAlign = aligns[hc] ? (" style='text-align:" + aligns[hc] + "'") : "";
+          tblHtml += "<th" + hAlign + ">" + formatInlineMarkdown(escapeHtml(headers[hc] || "")) + "</th>";
+        }
+        tblHtml += "</tr></thead><tbody>";
+        i += 2;
+        while (i < lines.length) {
+          var rowTrimmed = lines[i].trim();
+          if (!rowTrimmed || rowTrimmed.indexOf("|") < 0 || /^#{1,6}\\s/.test(rowTrimmed) || /^>\\s?/.test(rowTrimmed) || /^@@M_\\d+_M@@$/.test(rowTrimmed)) {
+            i--;
+            break;
+          }
+          var rowCells = splitTableCells(rowTrimmed);
+          tblHtml += "<tr>";
+          for (var rc = 0; rc < colCount; rc++) {
+            var rAlign = aligns[rc] ? (" style='text-align:" + aligns[rc] + "'") : "";
+            tblHtml += "<td" + rAlign + ">" + formatInlineMarkdown(escapeHtml(rowCells[rc] || "")) + "</td>";
+          }
+          tblHtml += "</tr>";
+          i++;
+        }
+        tblHtml += "</tbody></table></div>";
+        out.push(tblHtml);
+        continue;
+      }
+      var ulMatch = /^[-*+]\\s+(.*)$/.exec(trimmed);
+      if (ulMatch) {
+        flushPara();
+        if (listTag !== "ul") {
+          closeList();
+          out.push("<ul>");
+          listTag = "ul";
+        }
+        out.push("<li>" + formatInlineMarkdown(escapeHtml(ulMatch[1])) + "</li>");
+        continue;
+      }
+      var olMatch = /^\\d+\\.\\s+(.*)$/.exec(trimmed);
+      if (olMatch) {
+        flushPara();
+        if (listTag !== "ol") {
+          closeList();
+          out.push("<ol>");
+          listTag = "ol";
+        }
+        out.push("<li>" + formatInlineMarkdown(escapeHtml(olMatch[1])) + "</li>");
         continue;
       }
       closeList();
-      var hMatch = /^#{1,3}\\s+(.*)$/.exec(trimmed);
+      if (/^([-*_])\\1{2,}$/.test(trimmed)) {
+        flushPara();
+        out.push("<hr class='rich-hr' />");
+        continue;
+      }
+      var hMatch = /^#{1,4}\\s+(.*)$/.exec(trimmed);
       if (hMatch) {
         flushPara();
         out.push("<p><strong>" + formatInlineMarkdown(escapeHtml(hMatch[1])) + "</strong></p>");
@@ -686,8 +826,11 @@ export function buildMobileHtml(uploadEndpoint: string): string {
     closeList();
 
     var joined = out.join("");
-    for (var k = 0; k < placeholders.length; k++) {
-      joined = joined.split("@@M_" + k + "_M@@").join(placeholders[k]);
+    for (var k = 0; k < blockHolders.length; k++) {
+      joined = joined.split("@@M_" + k + "_M@@").join(blockHolders[k]);
+    }
+    for (var m = 0; m < inlineHolders.length; m++) {
+      joined = joined.split("@@I_" + m + "_I@@").join(inlineHolders[m]);
     }
     return joined;
   }
@@ -721,6 +864,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
     totalDue: 0,
     totalTracked: 0,
     cardIndex: 0,
+    activeCardKey: null,
     revealed: false,
     examPrep: null,
     planner: null,
@@ -731,6 +875,10 @@ export function buildMobileHtml(uploadEndpoint: string): string {
     newAttachments: [],
     readerAttachments: [],
     attachmentSeq: 0,
+    activeTab: "photo",
+    pollGen: 0,
+    companionSeq: 0,
+    ratingInFlight: false,
     pollTimer: null
   };
 
@@ -748,6 +896,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
   }
 
   function activateTab(name) {
+    state.activeTab = name;
     ["photo", "cards", "plan", "log", "exam"].forEach(function (t) {
       byId("tab-" + t).classList.toggle("active", t === name);
       byId("panel-" + t).classList.toggle("active", t === name);
@@ -779,18 +928,26 @@ export function buildMobileHtml(uploadEndpoint: string): string {
     byId("tab-cards-count").textContent = state.totalDue > 0 ? "(" + state.totalDue + ")" : "";
   }
 
-  function renderCards() {
+  function renderCards(opts) {
     renderHeaderBadge();
     byId("cards-stats").textContent = "Due now: " + state.totalDue + " · Tracked cards: " + state.totalTracked;
     if (!state.dueCards.length) {
+      state.activeCardKey = null;
+      state.revealed = false;
       byId("cards-empty").classList.remove("hidden");
       byId("card-box").classList.add("hidden");
       return;
     }
     byId("cards-empty").classList.add("hidden");
     byId("card-box").classList.remove("hidden");
-    if (state.cardIndex >= state.dueCards.length) state.cardIndex = 0;
+    if (state.cardIndex < 0 || state.cardIndex >= state.dueCards.length) state.cardIndex = 0;
     var card = state.dueCards[state.cardIndex];
+    var nextKey = card.propositionId + "::" + card.cueId;
+    var forceCollapse = !!(opts && opts.forceCollapse);
+    var keepRevealed = !forceCollapse && state.revealed && state.activeCardKey === nextKey;
+    state.activeCardKey = nextKey;
+    state.revealed = keepRevealed;
+
     byId("fc-progress").textContent = (state.cardIndex + 1) + " / " + state.dueCards.length;
     byId("fc-due-tag").textContent = card.isDue ? "DUE" : "NEW";
     byId("fc-name").textContent = card.propositionName;
@@ -798,10 +955,9 @@ export function buildMobileHtml(uploadEndpoint: string): string {
     byId("fc-answer").innerHTML = renderRichMath(card.answer);
     byId("fc-statement").innerHTML = card.statement && card.statement !== card.answer ? renderRichMath(card.statement) : "";
 
-    state.revealed = false;
-    byId("fc-answer-wrap").classList.add("hidden");
-    byId("fc-rates").classList.add("hidden");
-    byId("fc-reveal").classList.remove("hidden");
+    byId("fc-answer-wrap").classList.toggle("hidden", !keepRevealed);
+    byId("fc-rates").classList.toggle("hidden", !keepRevealed);
+    byId("fc-reveal").classList.toggle("hidden", keepRevealed);
     for (var r = 1; r <= 4; r++) {
       byId("int-" + r).textContent = (card.intervals && card.intervals[String(r)]) || "";
     }
@@ -913,19 +1069,33 @@ export function buildMobileHtml(uploadEndpoint: string): string {
   }
 
   function loadCompanionState() {
+    var reqSeq = ++state.companionSeq;
     showErrorBox("companion-error", "", loadCompanionState);
     showErrorBox("cards-error", "", loadCompanionState);
     showErrorBox("plan-error", "", loadCompanionState);
     showErrorBox("log-error", "", loadCompanionState);
     return fetchJson(COMPANION_URL, {}, 12000)
       .then(function (data) {
-        state.dueCards = data.dueCards || [];
+        if (reqSeq !== state.companionSeq) return;
+        var prevKey = state.activeCardKey;
+        var nextCards = data.dueCards || [];
+        var matchedIdx = -1;
+        if (prevKey) {
+          for (var i = 0; i < nextCards.length; i++) {
+            if ((nextCards[i].propositionId + "::" + nextCards[i].cueId) === prevKey) {
+              matchedIdx = i;
+              break;
+            }
+          }
+        }
+        state.dueCards = nextCards;
+        state.cardIndex = matchedIdx >= 0 ? matchedIdx : 0;
         state.totalDue = data.totalDue || 0;
         state.totalTracked = data.totalTracked || 0;
         state.examPrep = data.examPrep || null;
         state.planner = data.planner || null;
         state.recentSessions = data.recentSessions || [];
-        renderCards();
+        renderCards({ forceCollapse: false });
         renderExamAndSessions();
       })
       .catch(function (err) {
@@ -1370,6 +1540,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
   }
 
   function stopPolling() {
+    state.pollGen++;
     if (state.pollTimer) {
       clearTimeout(state.pollTimer);
       state.pollTimer = null;
@@ -1378,11 +1549,12 @@ export function buildMobileHtml(uploadEndpoint: string): string {
 
   function schedulePoll(chatId, attemptsLeft) {
     stopPolling();
-    if (!state.activeSession || state.activeSession.id !== chatId || attemptsLeft <= 0) return;
+    if (!state.activeSession || state.activeSession.id !== chatId || state.activeTab !== "exam" || attemptsLeft <= 0) return;
+    var gen = state.pollGen;
     state.pollTimer = setTimeout(function () {
       fetchJson(COMPANION_URL + "/session?chatId=" + encodeURIComponent(chatId), {}, 10000)
         .then(function (detail) {
-          if (!state.activeSession || state.activeSession.id !== chatId) return;
+          if (gen !== state.pollGen || state.activeTab !== "exam" || !state.activeSession || state.activeSession.id !== chatId) return;
           renderSessionDetail(detail);
           if (detail.busy) {
             schedulePoll(chatId, attemptsLeft - 1);
@@ -1392,7 +1564,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
           }
         })
         .catch(function () {
-          if (attemptsLeft > 1) schedulePoll(chatId, attemptsLeft - 1);
+          if (gen === state.pollGen && state.activeTab === "exam" && attemptsLeft > 1) schedulePoll(chatId, attemptsLeft - 1);
         });
     }, 1200);
   }
@@ -1568,6 +1740,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
   }
 
   byId("fc-reveal").addEventListener("click", function () {
+    state.revealed = true;
     byId("fc-answer-wrap").classList.remove("hidden");
     byId("fc-rates").classList.remove("hidden");
     byId("fc-reveal").classList.add("hidden");
@@ -1575,9 +1748,14 @@ export function buildMobileHtml(uploadEndpoint: string): string {
 
   document.querySelectorAll("[data-rating]").forEach(function (btn) {
     btn.addEventListener("click", function () {
+      if (state.ratingInFlight) return;
       var card = state.dueCards[state.cardIndex];
       if (!card) return;
       var rating = Number(btn.getAttribute("data-rating"));
+      state.ratingInFlight = true;
+      var rateSeq = ++state.companionSeq;
+      showErrorBox("cards-error", "", loadCompanionState);
+      byId("cards-stats").textContent = "Saving rating...";
       document.querySelectorAll("[data-rating]").forEach(function (b) { b.disabled = true; });
       fetchJson(COMPANION_URL + "/rate", {
         method: "POST",
@@ -1585,22 +1763,29 @@ export function buildMobileHtml(uploadEndpoint: string): string {
         body: JSON.stringify({ propositionId: card.propositionId, cueId: card.cueId, rating: rating })
       }, 12000)
         .then(function (res) {
-          if (res && res.state) {
-            state.dueCards = res.state.dueCards || [];
-            state.totalDue = res.state.totalDue || 0;
-            state.totalTracked = res.state.totalTracked || 0;
-            state.examPrep = res.state.examPrep || state.examPrep;
-            state.recentSessions = res.state.recentSessions || state.recentSessions;
-            if (rating === 1) state.cardIndex = (state.cardIndex + 1) % Math.max(1, state.dueCards.length);
-            else state.cardIndex = 0;
-            renderCards();
-            renderExamAndSessions();
+          if (!res || res.ok !== true || !res.state) {
+            throw new Error("Desktop did not confirm flashcard rating");
           }
+          if (rateSeq !== state.companionSeq) return;
+          state.dueCards = res.state.dueCards || [];
+          state.totalDue = res.state.totalDue || 0;
+          state.totalTracked = res.state.totalTracked || 0;
+          state.examPrep = res.state.examPrep || state.examPrep;
+          state.planner = res.state.planner || state.planner;
+          state.recentSessions = res.state.recentSessions || state.recentSessions;
+          state.cardIndex = 0;
+          if (state.dueCards.length > 1 && state.dueCards[0] && state.dueCards[0].propositionId === card.propositionId) {
+            state.cardIndex = 1;
+          }
+          renderCards({ forceCollapse: true });
+          renderExamAndSessions();
         })
         .catch(function (err) {
-          showErrorBox("cards-error", "Rating failed: " + err.message, loadCompanionState);
+          byId("cards-stats").textContent = "Due now: " + state.totalDue + " · Tracked cards: " + state.totalTracked;
+          showErrorBox("cards-error", "Rating failed: " + (err && err.message ? err.message : "offline"), loadCompanionState);
         })
         .finally(function () {
+          state.ratingInFlight = false;
           document.querySelectorAll("[data-rating]").forEach(function (b) { b.disabled = false; });
         });
     });
@@ -2203,6 +2388,17 @@ export function buildMobileHtml(uploadEndpoint: string): string {
   byId("new-file").addEventListener("change", function () { handleChatAttachSelect("new", byId("new-file")); });
   byId("reader-cam").addEventListener("change", function () { handleChatAttachSelect("reader", byId("reader-cam")); });
   byId("reader-file").addEventListener("change", function () { handleChatAttachSelect("reader", byId("reader-file")); });
+
+  window.addEventListener("load", function () {
+    if (!katexFallbackUsed || !window.katex || typeof window.katex.renderToString !== "function") return;
+    katexFallbackUsed = false;
+    if (state.dueCards && state.dueCards.length) renderCards({ forceCollapse: false });
+    if (state.activeSession) {
+      var msgBox = byId("reader-messages");
+      if (msgBox) msgBox.dataset.sig = "";
+      renderSessionDetail(state.activeSession);
+    }
+  });
 
   loadCompanionState();
 })();

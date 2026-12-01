@@ -835,13 +835,27 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 
 	if (req.method === "POST" && segments.length === 4 && segments[2] === "companion" && segments[3] === "rate") {
 		void (async () => {
+			let body: {
+				propositionId?: string;
+				cueId?: string;
+				rating?: number;
+			};
 			try {
 				const bytes = await readRequestBytes(req, 64 * 1024);
-				const body = JSON.parse(bytes.toString("utf8")) as {
+				body = JSON.parse(bytes.toString("utf8")) as {
 					propositionId?: string;
 					cueId?: string;
 					rating?: number;
 				};
+			} catch (err) {
+				if (err instanceof AttachmentError) {
+					sendJson(res, err.status, { error: err.message });
+					return;
+				}
+				sendJson(res, 400, { error: "Invalid JSON rating payload" });
+				return;
+			}
+			try {
 				const result = rateMobileCompanionCard({
 					propositionId: typeof body.propositionId === "string" ? body.propositionId : "",
 					cueId: typeof body.cueId === "string" ? body.cueId : undefined,
@@ -862,7 +876,10 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 					sendJson(res, err.status, { error: err.message });
 					return;
 				}
-				sendJson(res, 400, { error: "Invalid companion rating payload" });
+				console.error("[phone-companion] rate failed:", err);
+				sendJson(res, 500, {
+					error: err instanceof Error ? err.message : "Failed to save flashcard rating",
+				});
 			}
 		})();
 		return;

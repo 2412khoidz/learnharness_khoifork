@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { PATHS } from "../../config.ts";
 import { chainsForSelection, formatChainLine } from "../core/chains.ts";
+import { wrapBareMathForDisplay } from "../core/bare-math.ts";
 import { titleFromPrompt, type ChatRecord } from "../core/contracts.ts";
 import { emit } from "../core/events.ts";
 import type { ExamPrepPatch, ExamPrepStatus } from "../core/exam-prep.ts";
@@ -517,11 +518,12 @@ export function getMobileCompanionState(opts: MobileCompanionOptions = {}): Mobi
 				? 0
 				: scheduler.retrievability(schedule as unknown as Record<string, unknown>, now, settings);
 
+		const rawStatement = graphNode?.statement ?? prop.statement ?? prop.snapshot?.statement ?? "";
 		const item: MobileCompanionDueCard = {
 			propositionId,
 			cueId: chosen.id,
 			propositionName: graphNode?.name ?? prop.name ?? prop.snapshot?.name ?? propositionId,
-			statement: graphNode?.statement ?? prop.statement ?? prop.snapshot?.statement ?? "",
+			statement: rawStatement ? wrapBareMathForDisplay(rawStatement) : "",
 			question: chosen.question,
 			answer: chosen.answer,
 			state: schedule.state,
