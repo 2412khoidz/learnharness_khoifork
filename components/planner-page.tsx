@@ -388,13 +388,13 @@ export function PlannerPage() {
 	return (
 		<div className="flex h-dvh flex-col" data-testid="planner-page">
 			<TopBar>
-				<span className="flex items-center gap-1.5 font-ui text-sm font-medium">
-					<CalendarClockIcon className="size-4 text-primary" /> Study Planner
+				<span className="flex shrink-0 items-center gap-1.5 font-ui text-sm font-medium">
+					<CalendarClockIcon className="size-4 text-primary" /> <span className="hidden sm:inline">Study </span>Planner
 				</span>
 				{snap && (
-					<div className="ml-auto flex flex-wrap items-center gap-2">
+					<div className="ml-auto flex min-w-0 flex-1 flex-nowrap items-center justify-end gap-1.5 overflow-x-auto [scrollbar-width:none] sm:gap-2">
 						{/* Engine mode toggle: Local TS (0 tokens) vs AI Smart Planner */}
-						<div className="inline-flex rounded-lg border bg-muted/40 p-0.5 text-xs" role="group" aria-label="Planning engine">
+						<div className="inline-flex shrink-0 rounded-lg border bg-muted/40 p-0.5 text-xs" role="group" aria-label="Planning engine">
 							<button
 								type="button"
 								data-testid="planner-engine-local"
@@ -407,7 +407,7 @@ export function PlannerPage() {
 										: "text-muted-foreground hover:text-foreground",
 								)}
 							>
-								<CpuIcon className="size-3" /> Local · 0 tokens
+								<CpuIcon className="size-3" /> Local<span className="hidden sm:inline"> · 0 tokens</span>
 							</button>
 							<button
 								type="button"
@@ -427,7 +427,7 @@ export function PlannerPage() {
 						</div>
 
 						{/* Intensity selector */}
-						<div className="inline-flex rounded-lg border bg-muted/40 p-0.5 text-xs" role="group" aria-label="Study intensity">
+						<div className="inline-flex shrink-0 rounded-lg border bg-muted/40 p-0.5 text-xs" role="group" aria-label="Study intensity">
 							{(
 								[
 									{ id: "healthy", label: "Healthy", icon: HeartPulseIcon },
@@ -464,9 +464,9 @@ export function PlannerPage() {
 							data-testid="planner-capacity-btn"
 							onClick={() => setCapacityOpen(true)}
 							title="Learning Capacity Diagnostics (0 tokens)"
-							className="inline-flex items-center gap-1 rounded-md border bg-muted/40 px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+							className="inline-flex shrink-0 items-center gap-1 rounded-md border bg-muted/40 px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent"
 						>
-							<BrainIcon className="size-3.5 text-primary" /> Learning Capacity
+							<BrainIcon className="size-3.5 text-primary" /> <span className="hidden sm:inline">Learning </span>Capacity
 						</button>
 
 						<button
@@ -475,7 +475,7 @@ export function PlannerPage() {
 							onClick={() => setCoachOpen((v) => !v)}
 							title="Open AI Study & Habit Coach Side Chat"
 							className={cn(
-								"inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors",
+								"inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors",
 								coachOpen ? "border-primary bg-primary/10 text-primary" : "bg-muted/40 text-foreground hover:bg-accent",
 							)}
 						>
@@ -487,7 +487,7 @@ export function PlannerPage() {
 							data-testid="planner-generate-btn"
 							disabled={busy}
 							onClick={() => void generatePlan()}
-							className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+							className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
 						>
 							{busy ? <BrailleSpinner /> : <RefreshCwIcon className="size-3.5" />}
 							{snap.config.engineMode === "llm" ? "Plan with AI" : "Recompute"}
@@ -801,7 +801,7 @@ export function PlannerPage() {
 							</div>
 
 							{/* Sub-tabs */}
-							<div className="flex flex-wrap items-center gap-1 border-b pb-2 text-xs">
+							<div className="flex flex-nowrap items-center gap-1 overflow-x-auto whitespace-nowrap border-b pb-2 text-xs [scrollbar-width:none] sm:flex-wrap">
 								{(
 									[
 										{ id: "today", label: "Today & Quotas" },

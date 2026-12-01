@@ -14,10 +14,12 @@ import { describe, it, it as test } from "node:test";
 import {
 	applyClusterLabels,
 	arrowGeometry,
+	deoverlapRegionLabels,
 	isImpNodeId,
 	boxBlurRound,
 	fitTransform,
 	labelAlpha,
+	physicsTuningEqual,
 	pickNearest,
 	wrapRegionLabel,
 	zoomRatioOf,
@@ -428,5 +430,27 @@ describe("applyClusterLabels (the label-only rename channel)", () => {
 			W, MAXL, measure,
 		);
 		assert.equal(changed, false);
+	});
+});
+
+describe("physicsTuningEqual & deoverlapRegionLabels", () => {
+	test("physicsTuningEqual compares all fields cleanly", () => {
+		const a = sanitizePhysicsTuning(undefined);
+		const b = sanitizePhysicsTuning({});
+		assert.equal(physicsTuningEqual(a, b), true);
+		assert.equal(physicsTuningEqual(a, { ...b, gravity: b.gravity + 0.05 }), false);
+	});
+
+	test("deoverlapRegionLabels separates overlapping label boxes and preserves distant ones", () => {
+		const overlapping = deoverlapRegionLabels([
+			{ id: "c1", sx: 200, sy: 200, w: 140, h: 20 },
+			{ id: "c2", sx: 210, sy: 205, w: 140, h: 20 },
+			{ id: "c3", sx: 700, sy: 600, w: 100, h: 20 },
+		]);
+		const p1 = overlapping.get("c1")!;
+		const p2 = overlapping.get("c2")!;
+		const p3 = overlapping.get("c3")!;
+		assert.ok(Math.abs(p1.sy - p2.sy) >= 20, `expected vertical separation >= 20px, got ${Math.abs(p1.sy - p2.sy)}`);
+		assert.deepEqual(p3, { sx: 700, sy: 600 });
 	});
 });

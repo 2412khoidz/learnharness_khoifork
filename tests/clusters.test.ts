@@ -24,4 +24,20 @@ describe("clusterHue", () => {
 		assert.ok(hues.size > 20, `expected spread, got ${hues.size} distinct hues for 40 ids`);
 		for (const h of hues) assert.ok(h >= 0 && h < 360);
 	});
+
+	test("spreads realistic sequential chat ids across hues instead of clumping", () => {
+		const ids = [
+			"chat_mvsuap1d_422b0ee6",
+			"chat_mvszbbot_1b7b20bc",
+			"chat_mvswwc69_7599c415",
+			"chat_mvvvv0q9_066c121e",
+			"chat_mw3o9mx9_65586e6a",
+			"chat_mw4vodh1_91ed9acd",
+			"chat_mwvnwduw_d19a04f7",
+			"chat_mwygvl2e_5a7b3669",
+			"chat_mx3dnqgd_1925e57f",
+		];
+		const distinctBuckets = new Set(ids.map((id) => Math.floor(clusterHue(id) / 30)));
+		assert.ok(distinctBuckets.size >= 5, `expected diverse 30deg hue buckets, got ${distinctBuckets.size}`);
+	});
 });

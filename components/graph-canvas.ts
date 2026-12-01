@@ -419,6 +419,76 @@ export function boxBlurRound(
  *  (px at any zoom). kFit survives ONLY as the label-gate's "1×"
  *  reference (zoomRatioOf) — a pure LOD threshold, no geometry reads it. */
 
+/** Value equality check for PhysicsTuning so mount-time setting feeds never
+ *  trigger a redundant simulation rebuild or unwanted alpha(1) reheat. */
+export function physicsTuningEqual(a: PhysicsTuning, b: PhysicsTuning): boolean {
+	return (
+		a.chargeStrength === b.chargeStrength &&
+		a.linkStrength === b.linkStrength &&
+		a.linkDistance === b.linkDistance &&
+		a.gravity === b.gravity &&
+		a.clusterPull === b.clusterPull &&
+		a.velocityDecay === b.velocityDecay &&
+		a.depthMode === b.depthMode &&
+		a.depthStrength === b.depthStrength &&
+		a.depthSpacing === b.depthSpacing &&
+		a.depthBaseRadius === b.depthBaseRadius
+	);
+}
+
+/** Resolve screen-space overlap between cluster region labels with up to 8
+ *  gentle relaxation passes, nudging overlapping pairs symmetrically along Y
+ *  (or the smaller axis) so adjacent clusters never collide on screen. */
+export function deoverlapRegionLabels(
+	items: ReadonlyArray<{ id: string; sx: number; sy: number; w: number; h: number }>,
+): Map<string, { sx: number; sy: number }> {
+	const out = new Map<string, { sx: number; sy: number }>();
+	if (items.length === 0) return out;
+	if (items.length === 1) {
+		const only = items[0]!;
+		out.set(only.id, { sx: only.sx, sy: only.sy });
+		return out;
+	}
+	const boxes = items.map((item) => ({ ...item }));
+	const padX = 6;
+	const padY = 4;
+	for (let iter = 0; iter < 8; iter++) {
+		let moved = false;
+		for (let i = 0; i < boxes.length; i++) {
+			for (let j = i + 1; j < boxes.length; j++) {
+				const a = boxes[i]!;
+				const b = boxes[j]!;
+				const reqX = (a.w + b.w) / 2 + padX;
+				const reqY = (a.h + b.h) / 2 + padY;
+				const dx = b.sx - a.sx;
+				const dy = b.sy - a.sy;
+				const ox = reqX - Math.abs(dx);
+				const oy = reqY - Math.abs(dy);
+				if (ox > 0 && oy > 0) {
+					moved = true;
+					// Prefer vertical separation so labels remain centered horizontally
+					// over their clusters unless horizontal separation is much smaller.
+					if (oy <= ox * 1.6) {
+						const push = oy * 0.55;
+						const sign = dy === 0 ? (i < j ? 1 : -1) : Math.sign(dy);
+						a.sy -= sign * push;
+						b.sy += sign * push;
+					} else {
+						const push = ox * 0.55;
+						const sign = dx === 0 ? (i < j ? 1 : -1) : Math.sign(dx);
+						a.sx -= sign * push;
+						b.sx += sign * push;
+					}
+				}
+			}
+		}
+		if (!moved) break;
+	}
+	for (const box of boxes) out.set(box.id, { sx: box.sx, sy: box.sy });
+	return out;
+}
+
+/** Clamp a positive/negative scalar value into [0, 1]. */
 const clamp01 = (v: number) => Math.min(Math.max(v, 0), 1);
 
 // ─── Pure helpers (unit-tested) ─────────────────────────────────────────────
@@ -624,6 +694,7 @@ export class GraphCanvasRenderer {
 	private simActive = false;
 	private dragId: string | null = null;
 	private dragOrigin: Pt | null = null;
+	private activePointers = new Set<number>();
 	private simMoved = false; // any real movement since the last commit
 	private commitTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -718,6 +789,7 @@ export class GraphCanvasRenderer {
 		canvas.addEventListener("pointermove", this.onPointerMove);
 		canvas.addEventListener("pointerdown", this.onPointerDown);
 		canvas.addEventListener("pointerup", this.onPointerUp);
+		canvas.addEventListener("pointercancel", this.onPointerCancel);
 		canvas.addEventListener("pointerleave", this.onPointerLeave);
 		// Right-click → the caller's context menu (node interlude). Always
 		// preventDefault: the native menu on a full-bleed custom canvas is
@@ -832,19 +904,16 @@ export class GraphCanvasRenderer {
 		this.markDirty();
 	}
 
-	/** Live-sim physics controls: rebuilds the sim from the CURRENT
-	 *  node positions (same node objects — x/y and any drag pin fx/fy
-	 *  survive; velocities restart clean, which reads as "re-relax with
-	 *  the new feel"). A mid-settle change re-anneals, which is the
-	 *  honest response to new physics. */
-	setPhysicsTuning(input: Partial<PhysicsTuning>): void {
-		this.physicsTuning = sanitizePhysicsTuning(input);
+	/** Live-sim physics controls: rebuilds the sim when tuning actually changed
+	 *  and only reheats when requested (`reheat`, default true for user tweaks) so
+	 *  mount-time settings loads never disrupt rested node positions. */
+	setPhysicsTuning(input: Partial<PhysicsTuning>, options?: { reheat?: boolean }): void {
+		const next = sanitizePhysicsTuning(input);
+		const changed = !physicsTuningEqual(this.physicsTuning, next);
+		this.physicsTuning = next;
+		if (!changed && this.sim) return;
 		this.buildSim();
-		// Reheat: a tuning change re-anneals the layout from its current
-		// state, so mode toggles (off/vertical/radial) visibly RE-FORM the
-		// graph instead of waiting for the next drag. Mid-drag is safe —
-		// buildSim preserved the pinned node's fx/fy.
-		if (this.sim) {
+		if (changed && (options?.reheat ?? true) && this.sim) {
 			this.sim.alpha(1);
 			this.simActive = true;
 		}
@@ -932,7 +1001,9 @@ export class GraphCanvasRenderer {
 		this.canvas.removeEventListener("pointermove", this.onPointerMove);
 		this.canvas.removeEventListener("pointerdown", this.onPointerDown);
 		this.canvas.removeEventListener("pointerup", this.onPointerUp);
+		this.canvas.removeEventListener("pointercancel", this.onPointerCancel);
 		this.canvas.removeEventListener("pointerleave", this.onPointerLeave);
+		this.activePointers.clear();
 		this.canvas.removeEventListener("contextmenu", this.onContextMenu);
 		this.canvas.style.cursor = "";
 	}
@@ -983,7 +1054,32 @@ export class GraphCanvasRenderer {
 		this.canvas.style.cursor = node ? "pointer" : "";
 	};
 
+	private cancelActiveDrag = () => {
+		if (!this.dragId) return;
+		const id = this.dragId;
+		this.dragId = null;
+		this.dragOrigin = null;
+		this.canvas.style.cursor = "";
+		const n = this.simById.get(id);
+		if (n) {
+			n.fx = null;
+			n.fy = null;
+		}
+		if (this.simActive) {
+			this.sim?.alphaTarget(0);
+			this.markDirty();
+		}
+	};
+
 	private onPointerDown = (e: PointerEvent) => {
+		this.activePointers.add(e.pointerId);
+		if (this.activePointers.size > 1) {
+			// Multi-touch gesture (pinch-zoom): release any active node drag so
+			// d3-zoom can track both fingers cleanly without flinging a node.
+			this.cancelActiveDrag();
+			this.downPos = null;
+			return;
+		}
 		// Primary button only (owner, polish round): a right-press must not
 		// pin the node — right-click belongs to the context menu alone, and
 		// the right-pointerup must never read as a click (the detail card
@@ -1019,6 +1115,7 @@ export class GraphCanvasRenderer {
 	};
 
 	private onPointerUp = (e: PointerEvent) => {
+		this.activePointers.delete(e.pointerId);
 		if (e.button !== 0) return; // right-click is context-menu territory
 		// Node press ending: click (no slop) → select; drag → release-and-relax.
 		if (this.dragId) {
@@ -1057,6 +1154,12 @@ export class GraphCanvasRenderer {
 		else this.callbacks.onStageClick();
 	};
 
+	private onPointerCancel = (e: PointerEvent) => {
+		this.activePointers.delete(e.pointerId);
+		this.cancelActiveDrag();
+		this.downPos = null;
+	};
+
 	/** Right-click: pick the node under the pointer, hand the position to
 	 *  the caller (empty stage = null — the caller closes any open menu). */
 	private onContextMenu = (e: MouseEvent) => {
@@ -1066,7 +1169,8 @@ export class GraphCanvasRenderer {
 		this.callbacks.onContext(node?.id ?? null, pos);
 	};
 
-	private onPointerLeave = () => {
+	private onPointerLeave = (e: PointerEvent) => {
+		this.activePointers.delete(e.pointerId);
 		if (this.dragId) return; // pointer capture keeps the drag alive
 		this.downPos = null;
 		this.setHover(null);
@@ -1418,28 +1522,30 @@ export class GraphCanvasRenderer {
 			for (const id of c.members) clusterOf.set(id, i);
 		});
 
-		// Label anchors ALWAYS compute (cheap — a centroid pass, no canvas):
-		// cluster labels follow their own `clusterLabels` setting and must
-		// survive the region paint being turned off.
+		// Label anchors use the coordinate-wise MEDIAN of visible members so a
+		// single remote node cannot yank a cluster label over a neighbor.
 		this.regionMeta = [];
 		data.clusters.forEach((cluster) => {
-			let members = 0;
-			let sumX = 0;
-			let sumY = 0;
+			const xs: number[] = [];
+			const ys: number[] = [];
 			for (const id of cluster.members) {
 				if (!isVisible(id)) continue;
 				const n = this.nodeById.get(id);
 				if (!n) continue;
-				members++;
-				sumX += n.x;
-				sumY += n.y;
+				xs.push(n.x);
+				ys.push(n.y);
 			}
-			if (members > 0) {
+			if (xs.length > 0) {
+				xs.sort((a, b) => a - b);
+				ys.sort((a, b) => a - b);
+				const mid = Math.floor(xs.length / 2);
+				const cx = xs.length % 2 === 1 ? xs[mid]! : (xs[mid - 1]! + xs[mid]!) / 2;
+				const cy = ys.length % 2 === 1 ? ys[mid]! : (ys[mid - 1]! + ys[mid]!) / 2;
 				this.regionMeta.push({
 					id: cluster.id,
 					label: cluster.label || null,
-					cx: sumX / members,
-					cy: sumY / members,
+					cx,
+					cy,
 					hue: clusterHue(cluster.id),
 					lines: null,
 				});
@@ -1768,13 +1874,31 @@ export class GraphCanvasRenderer {
 			ctx.textBaseline = "middle";
 			// Screen px ÷ k = world units — the lines stay evenly spaced
 			// at a constant on-screen pitch at any zoom.
-			const lineH = (settings.clusterLabelSize * REGION_LABEL_LINE_HEIGHT) / k;
+			const screenLineH = settings.clusterLabelSize * REGION_LABEL_LINE_HEIGHT;
+			const lineH = screenLineH / k;
+			const labelBoxes: Array<{ id: string; sx: number; sy: number; w: number; h: number }> = [];
+			for (const rm of this.regionMeta) {
+				if (!rm.lines || rm.lines.length === 0) continue;
+				let maxLineWorld = 0;
+				for (const line of rm.lines) maxLineWorld = Math.max(maxLineWorld, ctx.measureText(line).width);
+				labelBoxes.push({
+					id: rm.id,
+					sx: rm.cx * k + tx,
+					sy: rm.cy * k + ty,
+					w: maxLineWorld * k,
+					h: rm.lines.length * screenLineH,
+				});
+			}
+			const placed = deoverlapRegionLabels(labelBoxes);
 			for (const rm of this.regionMeta) {
 				if (!rm.lines) continue;
+				const screenPos = placed.get(rm.id);
+				const drawX = screenPos ? (screenPos.sx - tx) / k : rm.cx;
+				const drawY = screenPos ? (screenPos.sy - ty) / k : rm.cy;
 				ctx.fillStyle = `hsla(${rm.hue}, 55%, ${data.colors.clusterLightness.label}%, 0.85)`;
 				const firstOffset = (-(rm.lines.length - 1) / 2) * lineH;
 				for (let i = 0; i < rm.lines.length; i++) {
-					ctx.fillText(rm.lines[i]!, rm.cx, rm.cy + firstOffset + i * lineH);
+					ctx.fillText(rm.lines[i]!, drawX, drawY + firstOffset + i * lineH);
 				}
 			}
 			ctx.restore();

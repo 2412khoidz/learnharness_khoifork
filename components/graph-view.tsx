@@ -72,7 +72,7 @@ import { PluginGraphActions } from "@/components/plugin-chrome";
 import { SettingsSlider as SettingSlider } from "@/components/settings/controls";
 import Link from "next/link";
 import { AlertTriangleIcon, ChevronDownIcon, ChevronUpIcon, FileTextIcon, GripVerticalIcon, ListTreeIcon, Loader2Icon, SearchIcon, SettingsIcon, WaypointsIcon } from "lucide-react";
-import { formatMathForPlainText, graphFolderIds, graphFolderVisibleIds, incrementalLayout, propositionSessionHref, wrapBareMathForDisplay, type GraphCostSummary, type GraphFsrsSummary, type GraphNode, type GraphSnapshot, type NodeFsrsInfo } from "@/src/core";
+import { formatMathForPlainText, graphFolderIds, graphFolderVisibleIds, healClusterOutliers, incrementalLayout, propositionSessionHref, wrapBareMathForDisplay, type GraphCostSummary, type GraphFsrsSummary, type GraphNode, type GraphSnapshot, type NodeFsrsInfo } from "@/src/core";
 import { planCostLabel } from "@/components/usage-format";
 import { CLUSTER_LIGHTNESS, GraphCanvasRenderer, type GraphRenderSettings } from "./graph-canvas.ts";
 import { useAppearance } from "@/components/settings/appearance";
@@ -126,6 +126,19 @@ const NODE_COLOR_TOKEN = "--primary";
 /** Per-device graph camera persistence (zoom+pan view state). v1 in the
  *  key: the stored shape is the renderer's d3 transform {k, x, y}. */
 const CAMERA_STORAGE_KEY = "lh.graph.camera.v1";
+
+/** Keep the floating FSRS HUD drag offset bounded inside the current viewport. */
+export function clampFsrsBarOffset(
+	pos: { x: number; y: number },
+	viewportW: number,
+	viewportH: number,
+): { x: number; y: number } {
+	if (viewportW < 640) return { x: 0, y: 0 };
+	return {
+		x: Math.max(-(viewportW - 140), Math.min(24, pos.x)),
+		y: Math.max(-40, Math.min(viewportH - 110, pos.y)),
+	};
+}
 
 type FsrsGraphFilter = "heatmap" | "due" | "foundations" | "prereq" | "off";
 
@@ -204,6 +217,10 @@ export function renameSessionsPatch(snapshot: Pick<GraphSnapshot, "sessions">, i
 export function seedMissingNodePositions(
 	nodes: readonly { id: string }[],
 	positions: Map<string, { x: number; y: number }>,
+	context?: {
+		edges?: ReadonlyArray<{ from: string; to: string }>;
+		clusters?: ReadonlyArray<{ id: string; members: ReadonlyArray<string> }>;
+	},
 ): Map<string, { x: number; y: number }> {
 	if (positions.size === 0 || nodes.every((n) => positions.has(n.id))) return positions;
 	let minX = Infinity;
@@ -219,16 +236,94 @@ export function seedMissingNodePositions(
 	const cx = (minX + maxX) / 2;
 	const cy = (minY + maxY) / 2;
 	const radius = Math.max(maxX - minX, maxY - minY, 40) * 0.7 + 20;
+
+	const adj = new Map<string, string[]>();
+	if (context?.edges) {
+		for (const e of context.edges) {
+			if (e.from === e.to) continue;
+			let a = adj.get(e.from);
+			if (!a) adj.set(e.from, (a = []));
+			a.push(e.to);
+			let b = adj.get(e.to);
+			if (!b) adj.set(e.to, (b = []));
+			b.push(e.from);
+		}
+	}
+	const nodeCluster = new Map<string, number>();
+	const clusterCenters = new Map<number, { x: number; y: number }>();
+	if (context?.clusters) {
+		context.clusters.forEach((c, ci) => {
+			const xs: number[] = [];
+			const ys: number[] = [];
+			for (const id of c.members) {
+				nodeCluster.set(id, ci);
+				const p = positions.get(id);
+				if (p) {
+					xs.push(p.x);
+					ys.push(p.y);
+				}
+			}
+			if (xs.length > 0) {
+				xs.sort((a, b) => a - b);
+				ys.sort((a, b) => a - b);
+				const mid = Math.floor(xs.length / 2);
+				clusterCenters.set(ci, {
+					x: xs.length % 2 === 1 ? xs[mid]! : (xs[mid - 1]! + xs[mid]!) / 2,
+					y: ys.length % 2 === 1 ? ys[mid]! : (ys[mid - 1]! + ys[mid]!) / 2,
+				});
+			} else if (c.members.length >= 2) {
+				let hc = 0x811c9dc5;
+				const cid = c.id || String(ci);
+				for (let ch = 0; ch < cid.length; ch++) {
+					hc ^= cid.charCodeAt(ch);
+					hc = (hc * 0x01000193) >>> 0;
+				}
+				const ang = (hc / 0xffffffff) * 2 * Math.PI;
+				clusterCenters.set(ci, {
+					x: cx + Math.cos(ang) * radius,
+					y: cy + Math.sin(ang) * radius,
+				});
+			}
+		});
+	}
+
 	const missing = nodes.filter((n) => !positions.has(n.id));
 	missing.forEach((n, i) => {
-		// FNV-1a hash → [0,1) → angle; the golden-angle spiral offset
-		// both spreads collisions and staggers long paths deterministically.
 		let h = 0x811c9dc5;
 		for (let c = 0; c < n.id.length; c++) {
 			h ^= n.id.charCodeAt(c);
 			h = (h * 0x01000193) >>> 0;
 		}
 		const angle = ((h / 0xffffffff) * 2 * Math.PI + i * 2.39996323) % (2 * Math.PI);
+
+		let sx = 0;
+		let sy = 0;
+		let found = 0;
+		for (const nbr of adj.get(n.id) ?? []) {
+			const p = positions.get(nbr);
+			if (p) {
+				sx += p.x;
+				sy += p.y;
+				found++;
+			}
+		}
+		if (found > 0) {
+			positions.set(n.id, {
+				x: sx / found + Math.cos(angle) * 18,
+				y: sy / found + Math.sin(angle) * 18,
+			});
+			return;
+		}
+		const ci = nodeCluster.get(n.id);
+		const cc = ci !== undefined ? clusterCenters.get(ci) : undefined;
+		if (cc) {
+			positions.set(n.id, {
+				x: cc.x + Math.cos(angle) * (24 + (i % 5) * 6),
+				y: cc.y + Math.sin(angle) * (24 + (i % 5) * 6),
+			});
+			return;
+		}
+
 		positions.set(n.id, {
 			x: cx + Math.cos(angle) * radius,
 			y: cy + Math.sin(angle) * radius,
@@ -871,7 +966,7 @@ export function GraphChromeRow({
 	return (
 		<>
 			{!isEmpty && (
-				<div className="graph-chrome-fade-in w-56 min-w-0 shrink rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur">
+				<div className="graph-chrome-fade-in w-32 min-w-0 shrink rounded-xl border bg-card/85 px-1 py-[3px] shadow-lg backdrop-blur sm:w-56">
 					<Hint
 						// ⌘F focuses node search (surface-scoped registry action).
 						label="Search nodes"
@@ -904,10 +999,10 @@ export function GraphChromeRow({
 							type="button"
 							onClick={onOpenChains}
 							data-testid="open-chain-table"
-							className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent"
+							className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-accent sm:px-2.5"
 						>
 							<ListTreeIcon className="size-3" />
-							Chains
+							<span className="hidden sm:inline">Chains</span>
 						</button>
 					</Hint>
 				</div>
@@ -1025,17 +1120,25 @@ export function GraphView({
 	const fsrsBarDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 	useEffect(() => {
 		try {
-			if (window.localStorage.getItem("lh:graph-fsrs-collapsed") === "1") setFsrsBarCollapsed(true);
+			const storedCollapse = window.localStorage.getItem("lh:graph-fsrs-collapsed");
+			if (storedCollapse === "1" || (storedCollapse === null && window.innerWidth < 640)) {
+				setFsrsBarCollapsed(true);
+			}
 			const rawPos = window.localStorage.getItem("lh:graph-fsrs-pos");
 			if (rawPos) {
 				const parsed = JSON.parse(rawPos) as { x?: unknown; y?: unknown };
 				if (typeof parsed.x === "number" && Number.isFinite(parsed.x) && typeof parsed.y === "number" && Number.isFinite(parsed.y)) {
-					setFsrsBarPos({ x: parsed.x, y: parsed.y });
+					setFsrsBarPos(clampFsrsBarOffset({ x: parsed.x, y: parsed.y }, window.innerWidth, window.innerHeight));
 				}
 			}
 		} catch {
 			// Ignore localStorage unavailability.
 		}
+		const onResize = () => {
+			setFsrsBarPos((cur) => clampFsrsBarOffset(cur, window.innerWidth, window.innerHeight));
+		};
+		window.addEventListener("resize", onResize);
+		return () => window.removeEventListener("resize", onResize);
 	}, []);
 	const toggleFsrsBarCollapsed = useCallback(() => {
 		setFsrsBarCollapsed((prev) => {
@@ -1074,10 +1177,9 @@ export function GraphView({
 		let nextX = drag.origX + (event.clientX - drag.startX);
 		let nextY = drag.origY + (event.clientY - drag.startY);
 		if (typeof window !== "undefined") {
-			const vw = window.innerWidth;
-			const vh = window.innerHeight;
-			nextX = Math.max(-(vw - 120), Math.min(vw - 120, nextX));
-			nextY = Math.max(-48, Math.min(vh - 96, nextY));
+			const clamped = clampFsrsBarOffset({ x: nextX, y: nextY }, window.innerWidth, window.innerHeight);
+			nextX = clamped.x;
+			nextY = clamped.y;
 		}
 		setFsrsBarPos({ x: nextX, y: nextY });
 	}, []);
@@ -1444,11 +1546,11 @@ export function GraphView({
 	// receives it as frozen data. The local one-shot forceAtlas2 pass runs
 	// ONLY as a fallback when the ledger is absent (a graph never merged
 	// through the pipeline, e.g. tests or a fresh install).
+	const healedPersistedRef = useRef<WeakSet<GraphSnapshot>>(new WeakSet());
 	useEffect(() => {
 		if (!snapshot || snapshot.nodes.length === 0) return;
 		// The ledger path: every positioned node uses its resting position;
-		// nodes the ledger doesn't know yet (raced mid-settle) fall through
-		// to seeded scatter below.
+		// missing nodes seed near their neighbors or cluster before settling.
 		const ledger = snapshot.positions;
 		if (ledger) {
 			const positions = new Map<string, { x: number; y: number }>();
@@ -1457,10 +1559,26 @@ export function GraphView({
 				if (p) positions.set(node.id, { x: p.x, y: p.y });
 			}
 			if (positions.size > 0) {
-				// Hygiene (2026-09-23 fix wave): nodes the ledger doesn't know
-				// yet (raced mid-settle) get seeded ring positions instead of
-				// the old ?? 0 origin dump.
-				posRef.current = seedMissingNodePositions(snapshot.nodes, positions);
+				const seeded = seedMissingNodePositions(snapshot.nodes, positions, {
+					edges: snapshot.edges,
+					clusters: snapshot.clusters,
+				});
+				const { positions: healed, healedIds } = healClusterOutliers(
+					seeded,
+					snapshot.clusters,
+					snapshot.edges,
+				);
+				posRef.current = healed;
+				if (healedIds.length > 0 && !healedPersistedRef.current.has(snapshot)) {
+					healedPersistedRef.current.add(snapshot);
+					const nextPositions: Record<string, { x: number; y: number }> = {};
+					for (const [id, p] of healed) nextPositions[id] = p;
+					void fetch("/api/graph/positions", {
+						method: "PUT",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify(nextPositions),
+					}).catch(() => {});
+				}
 				return () => {
 					posRef.current = null;
 				};
@@ -1470,7 +1588,11 @@ export function GraphView({
 		// the SAME engine the server settle uses (d3-force via
 		// incrementalLayout, seeded deterministic) and freeze the result.
 		// Deterministic for a given node set across remounts.
-		posRef.current = incrementalLayout(snapshot.nodes, snapshot.edges, new Map());
+		posRef.current = incrementalLayout(snapshot.nodes, snapshot.edges, new Map(), {
+			clusters: snapshot.clusters,
+			logicalEdges: snapshot.logicalEdges,
+			impLinks: snapshot.impLinks,
+		});
 		return () => {
 			posRef.current = null;
 		};
@@ -1646,7 +1768,7 @@ export function GraphView({
 	// survive; a mid-settle change re-anneals, the honest response). Same
 	// isEmpty dep as Feed #4 — see there.
 	useEffect(() => {
-		rendererRef.current?.setPhysicsTuning(physicsTuning);
+		rendererRef.current?.setPhysicsTuning(physicsTuning, { reheat: userTouched.current });
 	}, [physicsTuning, isEmpty]);
 
 	// Position the detail card: below the clicked node, flipped above near
@@ -1763,7 +1885,7 @@ export function GraphView({
 			    against the full-bleed parent) — the row NEVER wraps (owner
 			    rejected the two-row fold); in narrow windows the search is
 			    the flexible element and shrinks instead. */}
-			<div className="lh-no-drag lh-wco-floating absolute right-2 top-2 z-10 flex max-w-[calc(100%-5.5rem)] flex-col items-end gap-2">
+			<div className="lh-no-drag lh-wco-floating absolute right-2 top-2 z-10 flex max-w-[calc(100%-3.75rem)] flex-col items-end gap-2 sm:max-w-[calc(100%-5.5rem)]">
 			{/* z-20 (2026-09-20): the row paints above the cost number below
 			    it — without this, the later-in-DOM cost control layered over
 			    the settings/coverage dropdowns (owner report), still hoverable
@@ -1804,7 +1926,7 @@ export function GraphView({
 				<div
 					data-testid="graph-fsrs-bar"
 					style={fsrsBarPos.x !== 0 || fsrsBarPos.y !== 0 ? { transform: `translate3d(${fsrsBarPos.x}px, ${fsrsBarPos.y}px, 0)` } : undefined}
-					className="lh-no-drag flex flex-wrap items-center gap-1 rounded-xl border bg-card/85 px-1.5 py-1 text-[11px] shadow-lg backdrop-blur"
+					className="lh-no-drag flex max-w-full flex-wrap items-center justify-end gap-1 rounded-xl border bg-card/85 px-1.5 py-1 text-[11px] shadow-lg backdrop-blur"
 				>
 					<button
 						type="button"
@@ -1814,7 +1936,7 @@ export function GraphView({
 						onPointerUp={handleFsrsDragPointerUp}
 						onPointerCancel={handleFsrsDragPointerUp}
 						onDoubleClick={resetFsrsBarPos}
-						className="inline-flex cursor-grab touch-none items-center rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground active:cursor-grabbing"
+						className="hidden cursor-grab touch-none items-center rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground active:cursor-grabbing sm:inline-flex"
 						title="Drag to move · Double-click to reset"
 						aria-label="Drag FSRS toolbar"
 					>
@@ -1839,19 +1961,26 @@ export function GraphView({
 							{(() => {
 								const foundationCount = Object.values(fsrsSummary.nodes).filter((n) => n.isFoundation).length;
 								const untrackedCount = fsrsSummary.counts.untrackedFoundations ?? 0;
-								const items: Array<readonly [FsrsGraphFilter, string]> = [
-									["heatmap", "FSRS"],
-									["due", `Due (${fsrsSummary.counts.overdue + fsrsSummary.counts.decaying})`],
+								const items: Array<{ mode: FsrsGraphFilter; label: React.ReactNode }> = [
+									{ mode: "heatmap", label: "FSRS" },
+									{ mode: "due", label: `Due (${fsrsSummary.counts.overdue + fsrsSummary.counts.decaying})` },
 									...(foundationCount > 0
-										? [[
-											"foundations",
-											untrackedCount > 0 ? `Foundations (${foundationCount} · ${untrackedCount} untracked)` : `Foundations (${foundationCount})`,
-										] as const]
+										? [{
+											mode: "foundations" as const,
+											label: untrackedCount > 0 ? (
+												<>
+													Foundations ({foundationCount}
+													<span className="hidden sm:inline"> · {untrackedCount} untracked</span>)
+												</>
+											) : (
+												`Foundations (${foundationCount})`
+											),
+										}]
 										: []),
-									...(fsrsSummary.counts.prereqRisk > 0 ? [["prereq", `Prereq (${fsrsSummary.counts.prereqRisk})`] as const] : []),
-									["off", "Off"],
+									...(fsrsSummary.counts.prereqRisk > 0 ? [{ mode: "prereq" as const, label: `Prereq (${fsrsSummary.counts.prereqRisk})` }] : []),
+									{ mode: "off", label: "Off" },
 								];
-								return items.map(([mode, label]) => (
+								return items.map(({ mode, label }) => (
 									<button
 										key={mode}
 										type="button"

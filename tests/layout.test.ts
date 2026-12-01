@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createGraphSimulation, incrementalLayout, inferenceDepths } from "../src/core/layout.ts";
+import { createGraphSimulation, healClusterOutliers, incrementalLayout, inferenceDepths } from "../src/core/layout.ts";
 import { settleGraphLayout } from "../src/core/layout-settle.ts";
 import type { GraphChain, GraphNode, Position } from "../src/core/contracts.ts";
 
@@ -486,5 +486,83 @@ describe("depthAnchor force", () => {
 		};
 		assert.ok(Math.abs(r("base") - 150) < 40, `base sits on the base ring (r=${r("base").toFixed(0)})`);
 		assert.ok(r("loner") < 60, `the orphan follows gravity to the center, not the ring (r=${r("loner").toFixed(0)})`);
+	});
+});
+
+describe("coherent cluster seeding & healClusterOutliers (r29 graph fixes)", () => {
+	it("new multi-node cluster with internal edges lands coherently instead of scattering across the rim", () => {
+		const coreIds = ["c0", "c1", "c2", "c3", "c4", "c5"];
+		const coreEdges = coreIds.slice(0, -1).map((id, i) => ({ from: id, to: coreIds[i + 1]! }));
+		const previous = incrementalLayout(coreIds.map(node), coreEdges, new Map(), {
+			clusters: [{ members: coreIds }],
+		});
+
+		const newClusterIds = ["new_a", "new_b", "new_c", "new_d"];
+		const newEdges = [
+			{ from: "new_a", to: "new_b" },
+			{ from: "new_b", to: "new_c" },
+			{ from: "new_c", to: "new_d" },
+		];
+		const next = incrementalLayout(
+			[...coreIds, ...newClusterIds].map(node),
+			[...coreEdges, ...newEdges],
+			previous,
+			{ clusters: [{ members: coreIds }, { members: newClusterIds }] },
+		);
+
+		let maxNewEdgeLen = 0;
+		for (const e of newEdges) {
+			const a = next.get(e.from)!;
+			const b = next.get(e.to)!;
+			maxNewEdgeLen = Math.max(maxNewEdgeLen, Math.hypot(a.x - b.x, a.y - b.y));
+		}
+		assert.ok(maxNewEdgeLen < 120, `brand-new cluster edges should stay compact, got ${maxNewEdgeLen.toFixed(1)}`);
+	});
+
+	it("unconnected new nodes in an anchored cluster seed near its median rather than the outer rim", () => {
+		const coreIds = ["a0", "a1", "a2", "a3", "a4", "a5"];
+		const farIds = ["b0", "b1", "b2", "b3", "b4", "b5"];
+		const previous = new Map<string, Position>();
+		coreIds.forEach((id, i) => previous.set(id, { x: -500 + (i % 3) * 30, y: -400 + Math.floor(i / 3) * 30 }));
+		farIds.forEach((id, i) => previous.set(id, { x: 800 + (i % 3) * 30, y: 700 + Math.floor(i / 3) * 30 }));
+
+		const allNodes = [...coreIds, ...farIds, "a_new1", "a_new2"].map(node);
+		const clusters = [{ members: [...coreIds, "a_new1", "a_new2"] }, { members: farIds }];
+		const next = incrementalLayout(allNodes, [], previous, { clusters });
+
+		const aMed = mean(next, coreIds);
+		for (const id of ["a_new1", "a_new2"]) {
+			const p = next.get(id)!;
+			const d = Math.hypot(p.x - aMed.x, p.y - aMed.y);
+			assert.ok(d < 200, `${id} should land near cluster a (d=${d.toFixed(1)}), not the giant outer rim`);
+		}
+	});
+
+	it("healClusterOutliers pulls rim-scattered outliers back to their cluster while preserving bridges", () => {
+		const clusterA = ["m1", "m2", "m3", "m4", "m5", "m_outlier", "m_bridge"];
+		const clusterB = ["b1", "b2", "b3", "b4"];
+		const pos = new Map<string, Position>([
+			["m1", { x: 100, y: 100 }],
+			["m2", { x: 130, y: 110 }],
+			["m3", { x: 90, y: 130 }],
+			["m4", { x: 120, y: 80 }],
+			["m5", { x: 110, y: 120 }],
+			["m_outlier", { x: 1400, y: -1100 }],
+			["m_bridge", { x: 800, y: 100 }],
+			["b1", { x: 830, y: 105 }],
+			["b2", { x: 850, y: 120 }],
+			["b3", { x: 840, y: 80 }],
+			["b4", { x: 860, y: 100 }],
+		]);
+		const edges = [{ from: "m_bridge", to: "b1" }];
+		const { positions, healedIds } = healClusterOutliers(
+			pos,
+			[{ members: clusterA }, { members: clusterB }],
+			edges,
+		);
+		assert.deepEqual(healedIds, ["m_outlier"]);
+		const healedPos = positions.get("m_outlier")!;
+		assert.ok(Math.hypot(healedPos.x - 110, healedPos.y - 110) < 200, "outlier moved back near median");
+		assert.deepEqual(positions.get("m_bridge"), { x: 800, y: 100 }, "cross-cluster bridge untouched");
 	});
 });

@@ -105,9 +105,18 @@ declare global {
 	}
 }
 
-const SidebarContext = createContext<{ open: boolean; toggle: () => void }>({
+const MOBILE_BREAKPOINT = 768;
+
+const SidebarContext = createContext<{
+	open: boolean;
+	toggle: () => void;
+	close: () => void;
+	isMobile: boolean;
+}>({
 	open: false,
 	toggle: () => {},
+	close: () => {},
+	isMobile: false,
 });
 
 export function useSidebar() {
@@ -126,6 +135,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	// mismatch); the stored value is applied after mount.
 	const [open, setOpen] = useState(false);
 	const [narrow, setNarrow] = useState(false);
+	const [isMobile, setIsMobile] = useState(false);
 	const [mounted, setMounted] = useState(false);
 
 	useEffect(() => {
@@ -149,11 +159,25 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		const off = window.lh?.onZoom?.(setZoomVar);
 		void window.lh?.getZoom?.().then(setZoomVar);
 
+		const mobileNow = !IS_ELECTRON && window.innerWidth < MOBILE_BREAKPOINT;
+		setIsMobile(mobileNow);
 		const stored = localStorage.getItem(STORAGE_KEY);
-		// Default: open (first run introduces the sidebar).
-		setOpen(stored === null ? true : stored === "1");
+		// Default: open on desktop/tablet; closed on mobile phones so the main view isn't crushed.
+		setOpen(mobileNow ? false : stored === null ? true : stored === "1");
 		setMounted(true);
 		return () => off?.();
+	}, []);
+
+	// Track responsive drawer mode in plain browser viewports.
+	useEffect(() => {
+		if (IS_ELECTRON) return;
+		const onResize = () => {
+			const nextMobile = window.innerWidth < MOBILE_BREAKPOINT;
+			setIsMobile(nextMobile);
+		};
+		onResize();
+		window.addEventListener("resize", onResize);
+		return () => window.removeEventListener("resize", onResize);
 	}, []);
 
 	// Narrow-window auto-close/auto-restore (see SIDEBAR_AUTOCLOSE note):
@@ -168,6 +192,11 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 		return () => window.removeEventListener("resize", onResize);
 	}, []);
 
+	const close = useCallback(() => {
+		setOpen(false);
+		if (!isMobile) localStorage.setItem(STORAGE_KEY, "0");
+	}, [isMobile]);
+
 	const toggle = useCallback(() => {
 		// Opening while narrow (auto-closed, or the user's own closed-at-
 		// narrow): ask the shell to widen to the threshold — the resize
@@ -181,10 +210,11 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 			return;
 		}
 		setOpen((v) => {
-			localStorage.setItem(STORAGE_KEY, v ? "0" : "1");
-			return !v;
+			const next = !v;
+			if (!isMobile) localStorage.setItem(STORAGE_KEY, next ? "1" : "0");
+			return next;
 		});
-	}, [narrow, open]);
+	}, [narrow, open, isMobile]);
 
 	// ⌘B: the global shortcut dispatches kbdEventForAction("toggle-sidebar")
 	// and the context answers on exactly that name — the shared spelling
@@ -200,9 +230,9 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
 	}, [toggle]);
 
 	return (
-		<SidebarContext.Provider value={{ open: open && !narrow, toggle }}>
+		<SidebarContext.Provider value={{ open: open && !narrow, toggle, close, isMobile }}>
 			{/* transitions gated on mount: no slide-in flash on page load */}
-			<div className={cn("flex h-dvh", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity]")}>{children}</div>
+			<div className={cn("flex h-dvh overflow-x-hidden", mounted && "[&_.sidebar-motion]:transition-[width,margin,opacity]")}>{children}</div>
 		</SidebarContext.Provider>
 	);
 }
@@ -423,7 +453,18 @@ const KIND_FILTER_KEY = "lh:session-kind-filter";
 function SessionsSidebar() {
 	const { appearance: { compactSessionList } } = useAppearance();
 	const interactions = useInteractionLayers();
-	const { open, toggle } = useSidebar();
+	const { open, toggle, close, isMobile } = useSidebar();
+	const pathname = usePathname();
+	const prevPathRef = useRef(pathname);
+	useEffect(() => {
+		if (prevPathRef.current !== pathname) {
+			prevPathRef.current = pathname;
+			if (isMobile) close();
+		}
+	}, [pathname, isMobile, close]);
+	const closeMobile = useCallback(() => {
+		if (isMobile) close();
+	}, [isMobile, close]);
 	const [chats, setChats] = useState<ChatListItem[] | null>(null);
 	const [query, setQuery] = useState("");
 	const [kindFilter, setKindFilter] = useState<SessionKindFilter>("all");
@@ -436,7 +477,6 @@ function SessionsSidebar() {
 		setKindFilter(f);
 		window.localStorage.setItem(KIND_FILTER_KEY, f);
 	}, []);
-	const pathname = usePathname();
 	const router = useRouter();
 	const { open: openSettings } = useSettingsDialog();
 
@@ -445,8 +485,9 @@ function SessionsSidebar() {
 	   message is sent (and that message becomes its title). Search: a
 	   client-side filter over the poll snapshot — no server round trip. */
 	const newSession = useCallback(() => {
+		closeMobile();
 		router.push("/chat/new");
-	}, [router]);
+	}, [closeMobile, router]);
 
 	const archivedCount = useMemo(
 		() => (chats ? chats.filter((c) => c.archived).length : 0),
@@ -817,6 +858,7 @@ function SessionsSidebar() {
 							kbdSelected={kbdId === c.id}
 							onOpen={() => {
 								setKbdIndex(null);
+								closeMobile();
 								router.push(`/chat/${c.id}`);
 							}}
 							onContextMenu={(e) => openContext(e, c)}
@@ -863,51 +905,58 @@ function SessionsSidebar() {
 	});
 
 	return (
-		<aside
-			className={cn("sidebar-motion shrink-0 overflow-hidden duration-200", open ? "w-72" : "w-0")}
-			aria-hidden={!open}
-		>
-			<div className="flex h-full w-72 flex-col border-r bg-background">
-				{/* LH wordmark — the owner's header; close toggle sits at the edge.
-				    Merged chrome (2026-09-17): in Electron this band is the
-				    window's drag surface and starts after the traffic lights
-				    (.lh-lights-gutter); in the browser those classes are inert. */}
-				<div className="lh-drag lh-lights-gutter flex items-center justify-between px-4 py-3">
-					{/* The owner's mark (2026-09-17) replaces the "LH" text — still the
-					    home link, still vertically centered by the band's items-center.
-					    The 92px .lh-lights-gutter keeps it clear of the traffic lights
-					    with the lights' own edge-inset as the gap. */}
-					{/* Hover mirrors the ghost toggle buttons (owner ask, 2026-09-17):
-					    same size-9 chip geometry, same hover:bg-accent treatment. */}
-					<Hint
-						// Kept (owner, subtlety round 2026-09-25) but to the RIGHT
-						// of the logo, carrying its real shortcut: ⌘G jumps to
-						// the graph view (keyboard-shortcuts routes it to "/",
-						// the same destination as this logo).
-						label="Home"
-						action="jump-graph"
-						side="right"
-					>
-						<Link
-							href="/"
-							aria-label="Home"
-							className="lh-no-drag flex size-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50"
+		<>
+			{isMobile && open && (
+				<div
+					data-testid="sidebar-mobile-backdrop"
+					aria-hidden="true"
+					onClick={close}
+					className="fixed inset-0 z-30 bg-black/45 backdrop-blur-[1px]"
+				/>
+			)}
+			<aside
+				className={cn(
+					isMobile
+						? "fixed inset-y-0 left-0 z-40 h-dvh w-[min(85vw,18rem)] overflow-hidden shadow-2xl transition-transform duration-200"
+						: "sidebar-motion shrink-0 overflow-hidden duration-200",
+					isMobile
+						? (open ? "translate-x-0" : "-translate-x-full pointer-events-none")
+						: (open ? "w-72" : "w-0"),
+				)}
+				aria-hidden={!open}
+			>
+				<div className={cn("flex h-full flex-col border-r bg-background", isMobile ? "w-full" : "w-72")}>
+					{/* LH wordmark — the owner's header; Web Share + close toggle sit cleanly on the right. */}
+					<div className="lh-drag lh-lights-gutter flex items-center justify-between px-4 py-3">
+						<Hint
+							label="Home"
+							action="jump-graph"
+							side="right"
 						>
-							<LhMark className="size-6" />
-						</Link>
-					</Hint>
-					<Hint label="Close sidebar" action="toggle-sidebar">
-						<Button
-							variant="ghost"
-							size="icon"
-							aria-label="Close sidebar"
-							onClick={toggle}
-							className="lh-no-drag"
-						>
-							<PanelLeftCloseIcon className="size-4" />
-						</Button>
-					</Hint>
-				</div>
+							<Link
+								href="/"
+								aria-label="Home"
+								onClick={closeMobile}
+								className="lh-no-drag flex size-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50"
+							>
+								<LhMark className="size-6" />
+							</Link>
+						</Hint>
+						<div className="lh-no-drag flex items-center gap-1">
+							<WebShareButton variant="header" />
+							<Hint label="Close sidebar" action="toggle-sidebar">
+								<Button
+									variant="ghost"
+									size="icon"
+									aria-label="Close sidebar"
+									onClick={toggle}
+									className="lh-no-drag"
+								>
+									<PanelLeftCloseIcon className="size-4" />
+								</Button>
+							</Hint>
+						</div>
+					</div>
 
 				{/* Core doors always lead explicit plugin sidebar placements. */}
 				<PluginSidebarActions>
@@ -926,7 +975,10 @@ function SessionsSidebar() {
 						type="button"
 						data-testid="new-session-practice"
 						title="Practice"
-						onClick={() => router.push("/chat/new?mode=practice")}
+						onClick={() => {
+							closeMobile();
+							router.push("/chat/new?mode=practice");
+						}}
 						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 					>
 						<DumbbellIcon className="size-3 shrink-0" />
@@ -1103,43 +1155,46 @@ function SessionsSidebar() {
 					    learner opted out (no ambient signal, user decision). */}
 					<ActivitySection />
 
-					{/* Bottom utility row: Settings + Planner + Mistakes + Share sit side-by-side so
-					    the session list keeps its full vertical space. */}
-					<div className="flex items-center justify-between gap-0.5 px-2 pb-3 pt-1">
+					{/* Bottom utility row: Settings + Planner + Mistakes sit cleanly across the 288px sidebar. */}
+					<div className="flex items-center justify-between gap-1 px-3 pb-3 pt-1">
 						<Hint label="Settings" action="open-settings" side="right">
 							<button
 								type="button"
-								onClick={() => openSettings()}
+								onClick={() => {
+									closeMobile();
+									openSettings();
+								}}
 								data-testid="settings-entry"
-								className="flex items-center gap-1 rounded-md px-1.5 py-1.5 text-[11px] uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 							>
-								<SettingsIcon className="size-3 shrink-0" />
+								<SettingsIcon className="size-3.5 shrink-0" />
 								Settings
 							</button>
 						</Hint>
 						<Link
 							href="/planner"
 							data-testid="nav-planner"
+							onClick={closeMobile}
 							className={cn(
-								"flex items-center gap-1 rounded-md px-1.5 py-1.5 text-[11px] uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+								"flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
 								pathname?.startsWith("/planner") && "bg-accent text-foreground",
 							)}
 						>
-							<CalendarClockIcon className="size-3 shrink-0" />
+							<CalendarClockIcon className="size-3.5 shrink-0" />
 							Planner
 						</Link>
 						<Link
 							href="/mistakes"
 							data-testid="nav-mistakes"
+							onClick={closeMobile}
 							className={cn(
-								"flex items-center gap-1 rounded-md px-1.5 py-1.5 text-[11px] uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+								"flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
 								pathname?.startsWith("/mistakes") && "bg-accent text-foreground",
 							)}
 						>
-							<CircleAlertIcon className="size-3 shrink-0" />
+							<CircleAlertIcon className="size-3.5 shrink-0" />
 							Mistakes
 						</Link>
-						<WebShareButton />
 					</div>
 				</div>
 
@@ -1306,6 +1361,7 @@ function SessionsSidebar() {
 					onDeleted={onFolderDeleted}
 				/>
 			</aside>
+		</>
 	);
 }
 

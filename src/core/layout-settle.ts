@@ -1,5 +1,5 @@
 import type { GraphChain, GraphNode, Position } from "./contracts.ts";
-import { incrementalLayout } from "./layout.ts";
+import { healClusterOutliers, incrementalLayout } from "./layout.ts";
 import { attachImpToCommunities, birthSessionPartition } from "./session-clusters.ts";
 import { deriveView, getGraph } from "./graph.ts";
 
@@ -45,7 +45,11 @@ export function settleGraphLayout(graphStore: {
 	// tick would fight the settle. Unfiltered here (settle pulls every
 	// community, hulls are a canvas-only concern).
 	attachImpToCommunities(communities, graph.nodes, graph.chains);
-	const next = incrementalLayout(view.nodes, view.edges, previous, {
+	// Auto-heal stale rim-scattered outliers before incrementally settling so
+	// previously scattered session nodes return cleanly into their cluster.
+	const healed = healClusterOutliers(previous, communities, view.edges);
+	for (const healedId of healed.healedIds) healed.positions.delete(healedId);
+	const next = incrementalLayout(view.nodes, view.edges, healed.positions, {
 		clusters: communities,
 		logicalEdges: view.logicalEdges,
 		impLinks: view.impLinks,

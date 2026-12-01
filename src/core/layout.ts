@@ -533,6 +533,88 @@ export interface IncrementalLayoutOptions {
 	impLinks?: ReadonlyArray<ImpLink>;
 }
 
+function medianOfSorted(values: number[]): number {
+	const mid = Math.floor(values.length / 2);
+	if (values.length % 2 === 1) return values[mid]!;
+	return (values[mid - 1]! + values[mid]!) / 2;
+}
+
+/**
+ * Detect and heal wildly rim-scattered outlier nodes within a session cluster
+ * (for example, historical merges where new unconnected nodes were scattered onto
+ * the outer rim and anchored far away from their own cluster). Preserves genuine
+ * cross-cluster bridges whose short incident edge connects directly to another
+ * cluster.
+ */
+export function healClusterOutliers(
+	positions: ReadonlyMap<string, Position>,
+	clusters: ReadonlyArray<{ members: ReadonlyArray<string> }>,
+	edges: ReadonlyArray<LayoutEdge> = [],
+): { positions: Map<string, Position>; healedIds: string[] } {
+	const out = new Map<string, Position>();
+	for (const [id, p] of positions) out.set(id, { x: p.x, y: p.y });
+	if (clusters.length === 0) return { positions: out, healedIds: [] };
+
+	const clusterOf = new Map<string, number>();
+	clusters.forEach((c, ci) => {
+		for (const id of c.members) clusterOf.set(id, ci);
+	});
+
+	const neighbors = new Map<string, string[]>();
+	for (const e of edges) {
+		if (e.from === e.to) continue;
+		let a = neighbors.get(e.from);
+		if (!a) neighbors.set(e.from, (a = []));
+		a.push(e.to);
+		let b = neighbors.get(e.to);
+		if (!b) neighbors.set(e.to, (b = []));
+		b.push(e.from);
+	}
+
+	const healedIds: string[] = [];
+	for (let ci = 0; ci < clusters.length; ci++) {
+		const cluster = clusters[ci]!;
+		const positioned: Array<{ id: string; p: Position }> = [];
+		for (const id of cluster.members) {
+			const p = out.get(id);
+			if (p) positioned.push({ id, p });
+		}
+		if (positioned.length < 4) continue;
+
+		const xs = positioned.map((entry) => entry.p.x).sort((a, b) => a - b);
+		const ys = positioned.map((entry) => entry.p.y).sort((a, b) => a - b);
+		const mx = medianOfSorted(xs);
+		const my = medianOfSorted(ys);
+		const dists = positioned
+			.map((entry) => Math.hypot(entry.p.x - mx, entry.p.y - my))
+			.sort((a, b) => a - b);
+		const medR = medianOfSorted(dists);
+		const threshold = Math.max(420, medR * 3.2);
+		const healRadiusBase = Math.min(Math.max(medR * 1.05, 42), 140);
+
+		for (const { id, p } of positioned) {
+			if (Math.hypot(p.x - mx, p.y - my) <= threshold) continue;
+			const hasTightCrossClusterBridge = (neighbors.get(id) ?? []).some((nbrId) => {
+				const nbrCluster = clusterOf.get(nbrId);
+				if (nbrCluster === undefined || nbrCluster === ci) return false;
+				const nbrPos = out.get(nbrId);
+				return nbrPos ? Math.hypot(p.x - nbrPos.x, p.y - nbrPos.y) < 180 : false;
+			});
+			if (hasTightCrossClusterBridge) continue;
+
+			const rand = seededRandom(`heal:${id}`);
+			const angle = rand() * Math.PI * 2;
+			const radius = healRadiusBase * (0.75 + rand() * 0.5);
+			out.set(id, {
+				x: mx + Math.cos(angle) * radius,
+				y: my + Math.sin(angle) * radius,
+			});
+			healedIds.push(id);
+		}
+	}
+	return { positions: out, healedIds };
+}
+
 /**
  * One incremental settle. `nodes`/`edges` describe the CURRENT graph;
  * `previous` is the positions ledger (empty on the very first settle —
@@ -606,6 +688,42 @@ export function incrementalLayout(
 	else if (hasCore) rimRadius = coreRadius * 1.15; // no connected anchors yet: bbox fallback
 	rimRadius += 4;
 
+	// Cluster centers (median of anchored members, or a shared deterministic rim
+	// center for brand-new multi-member clusters) so new members of a session
+	// never scatter to opposite corners of the rim.
+	const clusters = options.clusters ?? [];
+	const nodeClusterIndex = new Map<string, number>();
+	const clusterCenters = new Map<number, { center: Position; anchored: boolean; size: number }>();
+	clusters.forEach((cluster, ci) => {
+		const size = cluster.members.length;
+		for (const id of cluster.members) nodeClusterIndex.set(id, ci);
+		const anchoredPositions: Position[] = [];
+		for (const id of cluster.members) {
+			const p = anchors.get(id);
+			if (p) anchoredPositions.push(p);
+		}
+		if (anchoredPositions.length > 0) {
+			const xs = anchoredPositions.map((p) => p.x).sort((a, b) => a - b);
+			const ys = anchoredPositions.map((p) => p.y).sort((a, b) => a - b);
+			clusterCenters.set(ci, {
+				center: { x: medianOfSorted(xs), y: medianOfSorted(ys) },
+				anchored: true,
+				size,
+			});
+		} else if (hasCore && size >= 2) {
+			const sortedKey = [...cluster.members].sort()[0] ?? String(ci);
+			const clusterAngle = seededRandom(`cluster:${sortedKey}`)() * Math.PI * 2;
+			clusterCenters.set(ci, {
+				center: {
+					x: cx + Math.cos(clusterAngle) * rimRadius,
+					y: cy + Math.sin(clusterAngle) * rimRadius,
+				},
+				anchored: false,
+				size,
+			});
+		}
+	});
+
 	// Seed every node.
 	const simNodes: LayoutNode[] = nodes.map((node) => {
 		const rand = seededRandom(node.id);
@@ -617,8 +735,11 @@ export function incrementalLayout(
 			x = anchor.x;
 			y = anchor.y;
 		} else {
-			// New node: seed near its positioned neighbors (the cluster it
-			// arrived with), else on the rim outside the core, else scatter.
+			// New node:
+			// 1. Near its positioned edge neighbors;
+			// 2. Near its existing cluster's median (unpinned so clusterPull/charge settle it);
+			// 3. Around a coherent rim center for brand-new multi-member clusters;
+			// 4. Else on the rim outside the core (orphans pinned if degree === 0), else bootstrap scatter.
 			let sx = 0;
 			let sy = 0;
 			let found = 0;
@@ -630,20 +751,41 @@ export function incrementalLayout(
 					found++;
 				}
 			}
+			const ci = nodeClusterIndex.get(node.id);
+			const cInfo = ci !== undefined ? clusterCenters.get(ci) : undefined;
 			if (found > 0) {
 				x = sx / found + (rand() - 0.5) * 8;
 				y = sy / found + (rand() - 0.5) * 8;
+			} else if (cInfo && cInfo.anchored) {
+				const angle = rand() * Math.PI * 2;
+				const radius = 18 + rand() * 32;
+				x = cInfo.center.x + Math.cos(angle) * radius;
+				y = cInfo.center.y + Math.sin(angle) * radius;
+				// If unconnected, anchor at its local cluster spot so global gravity
+				// toward (cx, cy) doesn't drag it halfway across the graph.
+				if ((adjacency.get(node.id)?.length ?? 0) === 0) {
+					anchors.set(node.id, { x, y });
+				}
+			} else if (cInfo && cInfo.size >= 2) {
+				const angle = rand() * Math.PI * 2;
+				const radius = 8 + rand() * 20;
+				x = cInfo.center.x + Math.cos(angle) * radius;
+				y = cInfo.center.y + Math.sin(angle) * radius;
+				if ((adjacency.get(node.id)?.length ?? 0) === 0) {
+					anchors.set(node.id, { x, y });
+				}
 			} else if (hasCore) {
 				const angle = rand() * Math.PI * 2;
 				const radius = rimRadius + rand() * 8;
 				x = cx + Math.cos(angle) * radius;
 				y = cy + Math.sin(angle) * radius;
-				// An orphan's intended rest spot IS the rim seed: anchor it
-				// there so gravity cannot sink it into the core. (A later
-				// batch linking it to the graph pulls it in naturally —
-				// but then it also has a previous position, and its anchor
-				// becomes that previous position, exactly like any node.)
-				anchors.set(node.id, { x, y });
+				// An isolated orphan's intended rest spot IS the rim seed: anchor it
+				// there so gravity cannot sink it into the core. (A later batch
+				// linking it to the graph pulls it in naturally — and connected new
+				// nodes remain unanchored so their link springs can contract cleanly.)
+				if ((adjacency.get(node.id)?.length ?? 0) === 0) {
+					anchors.set(node.id, { x, y });
+				}
 			} else {
 				// Bootstrap: the classic seeded scatter.
 				x = (rand() - 0.5) * 100;

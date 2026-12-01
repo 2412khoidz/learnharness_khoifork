@@ -15,7 +15,7 @@ import { Hint } from "@/components/ui/hint";
 const POLL_MS = 1_800;
 
 /** Host-side trigger & QR/link dialog for sharing the full ChronoHarness web app. */
-export function WebShareButton() {
+export function WebShareButton({ variant = "header" }: { variant?: "header" | "footer" } = {}) {
 	const [open, setOpen] = useState(false);
 	const [remoteClient, setRemoteClient] = useState(false);
 	const [info, setInfo] = useState<WebShareSessionInfo | null>(null);
@@ -139,14 +139,21 @@ export function WebShareButton() {
 
 	return (
 		<>
-			<Hint label="Share full ChronoHarness web app to another laptop/Mac" side="top">
+			<Hint
+				label="Share full ChronoHarness web app to another laptop/Mac"
+				side={variant === "header" ? "bottom" : "top"}
+			>
 				<button
 					type="button"
 					onClick={() => setOpen(true)}
 					data-testid="web-share-trigger"
-					className="relative flex items-center gap-1 rounded-md px-1.5 py-1.5 text-[11px] uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					className={
+						variant === "header"
+							? "lh-no-drag relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+							: "relative flex items-center gap-1 rounded-md px-1.5 py-1.5 text-[11px] uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+					}
 				>
-					<GlobeIcon className="size-3 shrink-0" />
+					<GlobeIcon className={variant === "header" ? "size-3.5 shrink-0" : "size-3 shrink-0"} />
 					<span>Share</span>
 					{info?.active && (
 						<span

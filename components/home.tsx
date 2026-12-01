@@ -233,7 +233,7 @@ export function Home({
 					/>
 				)}
 			</main>
-			<button type="button" onClick={() => setGlobalCoachOpen(true)} className="absolute bottom-36 right-6 z-30 rounded-full border bg-card px-3 py-2 text-xs shadow-md hover:bg-accent" title="Open Coach">Coach</button>
+			<button type="button" onClick={() => setGlobalCoachOpen(true)} className="absolute bottom-28 right-3 z-30 rounded-full border bg-card/90 px-3 py-2 text-xs shadow-md backdrop-blur hover:bg-accent sm:bottom-36 sm:right-6" title="Open Coach">Coach</button>
 			{globalCoachOpen && <GlobalPlannerCoach onClose={() => setGlobalCoachOpen(false)} />}
 
 
@@ -241,8 +241,8 @@ export function Home({
 			    OVER the graph (no gradient: the graph runs clean under it to the
 			    bottom edge). Matches chat.tsx's DOCK geometry (max-w-[46rem]
 			    px-4) so nothing shifts when a session starts (owner). */}
-			<div className="pointer-events-none absolute inset-x-0 bottom-0 pb-5">
-				<div className="pointer-events-auto mx-auto w-full max-w-[46rem] px-4">
+			<div className="pointer-events-none absolute inset-x-0 bottom-0 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5">
+				<div className="pointer-events-auto mx-auto w-full max-w-[46rem] px-2.5 sm:px-4">
 					{/* The pick bar (owner vision, 2026-10-04): the chain
 					    table's selection is PERSISTENT — picked
 					    propositions show here as a count + Clear in EITHER

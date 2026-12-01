@@ -10,10 +10,13 @@
 
 export type Pt = { x: number; y: number };
 
-/** Stable hue per cluster id (content-hash): the region keeps its color
- *  across reshuffles because the id only changes when the members do. */
+/** Stable hue per cluster id (content-hash): FNV-1a + golden-ratio spread so
+ *  chronological ids like `chat_m...` scatter cleanly across the full wheel. */
 export function clusterHue(id: string): number {
-	let h = 0;
-	for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) % 360;
-	return h;
+	let h = 0x811c9dc5;
+	for (let i = 0; i < id.length; i++) {
+		h ^= id.charCodeAt(i);
+		h = Math.imul(h, 0x01000193) >>> 0;
+	}
+	return Math.floor((((h * 0.6180339887498949) % 1) + 1) % 1 * 360);
 }
