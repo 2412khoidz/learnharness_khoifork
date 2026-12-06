@@ -99,7 +99,7 @@ for (const extra of ["plugins", "dist", path.join("node_modules", "electron")]) 
 	}
 }
 
-// Bundle local KaTeX assets (CSS, JS, and woff2 fonts) for Mobile Companion offline/LAN rendering.
+// 2c) Bundle local KaTeX assets (CSS, JS, and woff2 fonts) for Mobile Companion offline/LAN rendering.
 const katexSrc = path.resolve("node_modules", "katex", "dist");
 if (exists(katexSrc)) {
 	const nodeFs = await import("node:fs");
@@ -115,6 +115,41 @@ if (exists(katexSrc)) {
 		for (const f of nodeFs.readdirSync(fontsSrc)) {
 			if (f.endsWith(".woff2")) nodeFs.copyFileSync(path.join(fontsSrc, f), path.join(katexFontsDst, f));
 		}
+	}
+}
+
+// 2d) External-module links (#897): Next links each externalized server
+// package into .next/node_modules/<name>-<hash>,
+// a symlink to the traced package. The Windows installer copies that link as
+// a plain directory, so the package then finds its dependencies only by
+// walking up to standalone/node_modules. That works when the target is a
+// top-level package there. A nested target (0.7.0: shiki under
+// @streamdown/code/node_modules) loses its sibling dependencies. The server
+// 500s on Windows while every symlink-preserving smoke passes.
+const externalLinks = (directory) =>
+	!exists(directory)
+		? []
+		: fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+				const full = path.join(directory, entry.name);
+				if (entry.isSymbolicLink()) return [full];
+				return entry.isDirectory() && entry.name.startsWith("@") ? externalLinks(full) : [];
+			});
+const tracedModules = path.join(fs.realpathSync(STANDALONE), "node_modules");
+for (const link of externalLinks(path.join(STANDALONE, ".next", "node_modules"))) {
+	let target;
+	try {
+		target = path.relative(tracedModules, fs.realpathSync(link));
+	} catch {
+		console.error(`[build-server] REFUSING: external module link ${path.relative(STANDALONE, link)} has an unresolvable target.`);
+		process.exit(1);
+	}
+	const parts = target.split(path.sep);
+	const topLevel = !path.isAbsolute(target) && parts[0] !== ".." && parts.length === (parts[0].startsWith("@") ? 2 : 1);
+	if (!topLevel) {
+		console.error(`[build-server] REFUSING: external module link ${path.relative(STANDALONE, link)} → node_modules/${target} is not a top-level package.`);
+		console.error("             Installers that copy links as directories leave it unable to load its nested dependencies.");
+		console.error("             Make the package resolvable from the project root (e.g. a direct dependency).");
+		process.exit(1);
 	}
 }
 

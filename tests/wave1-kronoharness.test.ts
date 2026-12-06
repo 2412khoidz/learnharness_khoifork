@@ -36,7 +36,7 @@ import {
 const require = createRequire(import.meta.url);
 const { createSubscriptions } = require("../electron/subscriptions.cjs");
 
-test("piModels and Copilot subscription catalog expose gemini-4-carbon with xhigh thinking", async () => {
+test("piModels and Copilot subscription catalog expose gemini-4-carbon with reasoning support", async () => {
 	const models = piModels();
 	for (const providerId of ["google", "google-vertex", "github-copilot"] as const) {
 		const model = models.getModel(providerId, "gemini-4-carbon");
@@ -45,7 +45,7 @@ test("piModels and Copilot subscription catalog expose gemini-4-carbon with xhig
 		assert.equal(model.contextWindow, 1_048_576);
 		if (providerId !== "github-copilot") {
 			const levels = getSupportedThinkingLevels(model);
-			assert.ok(levels.includes("xhigh"), `expected ${providerId}/gemini-4-carbon to support xhigh`);
+			assert.ok(levels.includes("high"), `expected ${providerId}/gemini-4-carbon to support high thinking`);
 		}
 	}
 

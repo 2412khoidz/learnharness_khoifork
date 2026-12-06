@@ -4,12 +4,12 @@ import { useContext, useEffect, useRef, useState, type CSSProperties } from "rea
 import { MistakesContext, RecallGradesContext } from "@/components/mistakes-context";
 import { ERROR_TYPE_LABELS, answeredOptionLetters, answerForPresentation, parseAskInput, parseQuizInput, presentMistakeAnalysis } from "@/src/core";
 import type { QuestionAnswerData } from "@/src/core";
-import { useTranscriptState } from "./transcript-row-state";
 import { ConfidenceRail } from "@/components/confidence-rail";
 import { GlyphMark } from "@/components/ui/glyph-mark";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { SubmittedImages } from "./submitted-images";
 import { ThinkingBlock } from "@/components/thinking-block";
+import { useDisclosure } from "@/components/disclosure-store";
 import { PathText } from "@/components/file-path-chip";
 import { cn } from "@/lib/utils";
 import { ToolContentResponse } from "@/components/ai-elements/message";
@@ -66,7 +66,7 @@ export function AnsweredCard({
 	const recallGrade = useContext(RecallGradesContext).get(mistakeId ?? "");
 	const analysis = mistake?.status === "ready" ? mistake.analysis : undefined;
 	const hasAnalysis = Boolean(analysis) || mistake?.status === "pending" || (isExplain && mistake?.status === "failed" && !answer.explanation);
-	const [whyOpen, setWhyOpen] = useTranscriptState(`why:${stateKey ?? savedAnswer.questionText}`, false); // retained across virtual unmounts
+	const [whyOpen, setWhyOpen] = useDisclosure("why"); // the tucked explanation (predictions, owner 2026-10-03), expands when Appearance → Start expanded opens it
 	const [savingMistake, setSavingMistake] = useState(false);
 	const [saveMistakeError, setSaveMistakeError] = useState<string | null>(null);
 
@@ -176,7 +176,7 @@ export function AnsweredCard({
 		    ThinkingBlock, instead of an inset inside the answer. Same muted
 		    rail as before; the label is now plain "Your thinking". */}
 		{(answer.readingThinking || answer.images?.readingThinking?.length) && (
-			<ThinkingBlock testId="reading-thinking-block" label="YOUR THINKING" text={answer.readingThinking ?? ""} images={answer.images?.readingThinking} defaultOpen />
+			<ThinkingBlock testId="reading-thinking-block" label="YOUR THINKING" text={answer.readingThinking ?? ""} images={answer.images?.readingThinking} />
 		)}
 		{/* [&>*:last-child]:mb-0 (owner round, 2026-10-07): on ask cards the
 		    thinking row is the last child — its my-3 stacked with the card's
@@ -325,6 +325,7 @@ export function AnsweredCard({
 					inCard
 				/>
 			)}
+
 
 			{/* The explain reveal (owner ruling 2026-09-27): the committed answer
 			    — one field, reasoning included — shown on submit; no verdict,

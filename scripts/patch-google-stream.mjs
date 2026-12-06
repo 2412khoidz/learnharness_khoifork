@@ -1,4 +1,4 @@
-// Work around @google/genai 2.21.0 rejecting a complete final SSE event
+// Work around @google/genai 3.6.1 rejecting a complete final SSE event
 // without an extra blank line. Fail closed unless the tail is valid JSON and
 // contains an explicit successful terminal candidate. Never repair JSON.
 import fs from "node:fs";
@@ -6,7 +6,7 @@ import path from "node:path";
 
 const root = path.join(process.cwd(), "node_modules", "@google", "genai");
 const metadata = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-if (metadata.version !== "2.21.0") throw new Error("Re-evaluate the Google SSE workaround for the installed SDK version.");
+if (metadata.version !== "3.6.1") throw new Error("Re-evaluate the Google SSE workaround for the installed SDK version.");
 const before = `                    if (done) {
                         if (buffer.trim().length > 0) {
                             throw new Error('Incomplete JSON segment at the end');
@@ -36,4 +36,4 @@ for (const name of ["dist/node/index.mjs", "dist/node/index.cjs", "dist/index.mj
 	if (!text.includes(before) || text.indexOf(before) !== text.lastIndexOf(before)) throw new Error(`Google SSE patch does not match ${name}; refusing to guess.`);
 	fs.writeFileSync(file, text.replace(before, after));
 }
-console.log("Google SDK terminal SSE workaround verified (2.21.0).");
+console.log("Google SDK terminal SSE workaround verified (3.6.1).");
