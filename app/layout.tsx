@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { JetBrains_Mono, Source_Sans_3 } from "next/font/google";
 import { connection } from "next/server";
+import { headers } from "next/headers";
 import "katex/dist/katex.min.css";
 import "./globals.css";
 import { AppShell, SidebarProvider } from "@/components/sidebar";
@@ -27,12 +28,19 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	// record and the theme files are per-machine disk state — without it a
 	// prerendered route (settings) would bake the BUILD machine's record.
 	await connection();
+	let lowBandwidth = false;
+	try {
+		lowBandwidth = (await headers()).get("x-lh-web-share-lite") === "1";
+	} catch {
+		lowBandwidth = false;
+	}
 	const { appearance, theme, vars } = readThemeBoot();
 	return (
 		<html
 			lang="en"
 			className={`${theme.mode} ${ui.variable} ${prose.variable}`}
 			style={vars as React.CSSProperties}
+			data-lh-low-bandwidth={lowBandwidth ? "1" : undefined}
 			suppressHydrationWarning
 		>
 			<body className="min-h-dvh antialiased">

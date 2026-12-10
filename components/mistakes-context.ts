@@ -32,7 +32,11 @@ export function useChatRecallGrades(chatId: string): ReadonlyMap<string, RecallS
 	}, [chatId]);
 	useEffect(() => {
 		void load();
-		const timer = setInterval(() => void load(), 5000);
+		const isLowBandwidth = typeof document !== "undefined" && document.documentElement.dataset.lhLowBandwidth === "1";
+		const timer = setInterval(() => {
+			if (typeof document !== "undefined" && document.hidden) return;
+			void load();
+		}, isLowBandwidth ? 30_000 : 5_000);
 		return () => clearInterval(timer);
 	}, [load]);
 	return grades;

@@ -1,21 +1,48 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import http from "node:http";
 import type os from "node:os";
+import path from "node:path";
+import zlib from "node:zlib";
+import { PATHS } from "../../config.ts";
 import {
 	buildWebShareLanUrl,
 	buildWebShareTunnelUrl,
+	DEFAULT_NAMED_TUNNEL_PORT,
 	type LanAddressCandidate,
+	normalizeNamedTunnelPort,
+	normalizeNamedTunnelPublicUrl,
+	type WebShareNamedTunnelSummary,
 	type WebShareSessionInfo,
+	type WebShareTunnelMode,
 	type WebShareTunnelStatus,
 } from "../core/index.ts";
+import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import {
 	defaultPhoneTunnelSpawner,
 	rankLanAddresses,
+	startCloudflareNamedTunnel,
 	type PhoneTunnelSpawner,
 } from "./phone-upload.ts";
 
 export const WEB_SHARE_TTL_MS = 12 * 60 * 60 * 1000;
+export const WEB_SHARE_NAMED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const WEB_SHARE_COOKIE = "lh_web_share";
+
+const MIN_COMPRESS_BYTES = 512;
+const COMPRESSIBLE_CONTENT_TYPE_RE =
+	/(?:^text\/|application\/(?:json|javascript|ecmascript|xml|xhtml\+xml|wasm|manifest\+json)|image\/svg\+xml|\+json\b|\+xml\b)/i;
+const STATIC_CACHEABLE_ASSET_RE =
+	/^\/(?:fonts|icons|katex)\//i;
+const STATIC_CACHEABLE_EXT_RE =
+	/\.(?:woff2?|ttf|otf|ico|svg|png|webp|jpg|jpeg)$/i;
+
+const upstreamAgent = new http.Agent({
+	keepAlive: true,
+	keepAliveMsecs: 15_000,
+	maxSockets: 32,
+	maxFreeSockets: 8,
+});
 
 const HOP_BY_HOP_HEADERS = new Set([
 	"connection",
@@ -29,10 +56,41 @@ const HOP_BY_HOP_HEADERS = new Set([
 	"upgrade",
 ]);
 
+interface StoredWebShareConfig {
+	tunnelMode: WebShareTunnelMode;
+	lowBandwidth: boolean;
+	namedTunnelToken: string | null;
+	namedTunnelPublicUrl: string | null;
+	namedTunnelPort: number;
+	persistentPairToken: string | null;
+	persistentCookieSecret: string | null;
+}
+
+export interface WebShareConfigSummary {
+	tunnelMode: WebShareTunnelMode;
+	lowBandwidth: boolean;
+	namedTunnel: WebShareNamedTunnelSummary;
+}
+
+export interface WebShareConfigPatch {
+	tunnelMode?: WebShareTunnelMode;
+	lowBandwidth?: boolean;
+	namedTunnelToken?: string | null;
+	clearNamedToken?: boolean;
+	namedTunnelPublicUrl?: string | null;
+	namedTunnelPort?: number;
+	configFilePath?: string;
+}
+
 export interface StartWebShareOptions {
 	targetPort: number;
 	refresh?: boolean;
 	tunnel?: boolean;
+	tunnelMode?: WebShareTunnelMode;
+	lowBandwidth?: boolean;
+	configFilePath?: string;
+	reconnectDelayMs?: number;
+	autoReconnect?: boolean;
 	ttlMs?: number;
 	desktopApiSecret?: string;
 	tunnelSpawner?: PhoneTunnelSpawner;
@@ -51,12 +109,20 @@ interface InternalWebShareSession {
 	addresses: LanAddressCandidate[];
 	recommendedAddress: string | null;
 	tunnelEnabled: boolean;
+	tunnelMode: WebShareTunnelMode;
+	lowBandwidth: boolean;
+	configFilePath: string;
 	tunnelSpawner: PhoneTunnelSpawner;
 	tunnelStatus: WebShareTunnelStatus;
 	tunnelUrl: string | null;
 	tunnelError: string | null;
 	tunnelHandle: { close: () => void } | null;
 	tunnelGeneration: number;
+	everReady: boolean;
+	autoReconnect: boolean;
+	reconnectAttempts: number;
+	reconnectDelayMs?: number;
+	reconnectTimer: ReturnType<typeof setTimeout> | null;
 	expiresAt: number;
 	ttlMs: number;
 	lastClientAt: number | null;
@@ -86,6 +152,140 @@ function getGlobalState(): GlobalWebShareState {
 		process.once("SIGTERM", cleanup);
 	}
 	return g[GLOBAL_KEY];
+}
+
+function getDefaultConfigFilePath(): string {
+	return path.join(PATHS.data, "web-share-config.json");
+}
+
+function defaultStoredConfig(): StoredWebShareConfig {
+	return {
+		tunnelMode: "quick",
+		lowBandwidth: true,
+		namedTunnelToken: null,
+		namedTunnelPublicUrl: null,
+		namedTunnelPort: DEFAULT_NAMED_TUNNEL_PORT,
+		persistentPairToken: null,
+		persistentCookieSecret: null,
+	};
+}
+
+function sanitizeTunnelTokenInput(raw: string): string {
+	let token = raw.trim();
+	// Strip accidental full CLI snippets copied from the Cloudflare dashboard.
+	const tokenFlagMatch = /(?:^|\s)--token\s+(\S+)/i.exec(token);
+	if (tokenFlagMatch?.[1]) {
+		token = tokenFlagMatch[1];
+	} else {
+		const serviceMatch = /^(?:cloudflared(?:\.exe)?\s+)?service\s+install\s+(\S+)$/i.exec(token);
+		if (serviceMatch?.[1]) {
+			token = serviceMatch[1];
+		}
+	}
+	return token.replace(/^['"]|['"]$/g, "").trim();
+}
+
+function loadWebShareConfig(configFilePath = getDefaultConfigFilePath()): StoredWebShareConfig {
+	const defaults = defaultStoredConfig();
+	try {
+		const raw = fs.readFileSync(configFilePath, "utf8");
+		const parsed = JSON.parse(raw) as Partial<StoredWebShareConfig>;
+		return {
+			tunnelMode: parsed.tunnelMode === "named" ? "named" : "quick",
+			lowBandwidth: typeof parsed.lowBandwidth === "boolean" ? parsed.lowBandwidth : true,
+			namedTunnelToken:
+				typeof parsed.namedTunnelToken === "string" && parsed.namedTunnelToken.trim()
+					? parsed.namedTunnelToken.trim()
+					: null,
+			namedTunnelPublicUrl: normalizeNamedTunnelPublicUrl(parsed.namedTunnelPublicUrl),
+			namedTunnelPort: normalizeNamedTunnelPort(parsed.namedTunnelPort),
+			persistentPairToken:
+				typeof parsed.persistentPairToken === "string" && parsed.persistentPairToken.trim()
+					? parsed.persistentPairToken.trim()
+					: null,
+			persistentCookieSecret:
+				typeof parsed.persistentCookieSecret === "string" && parsed.persistentCookieSecret.trim()
+					? parsed.persistentCookieSecret.trim()
+					: null,
+		};
+	} catch {
+		return defaults;
+	}
+}
+
+function persistWebShareConfig(config: StoredWebShareConfig, configFilePath = getDefaultConfigFilePath()): void {
+	fs.mkdirSync(path.dirname(configFilePath), { recursive: true });
+	writeFileAtomicSync(configFilePath, JSON.stringify(config, null, "\t"), {
+		mode: 0o600,
+		allowInPlaceFallback: true,
+	});
+	try {
+		fs.chmodSync(configFilePath, 0o600);
+	} catch {
+		// Ignore permission adjust errors on non-POSIX filesystems
+	}
+}
+
+function toConfigSummary(config: StoredWebShareConfig): WebShareConfigSummary {
+	const hasToken = Boolean(config.namedTunnelToken);
+	const publicUrl = config.namedTunnelPublicUrl;
+	return {
+		tunnelMode: config.tunnelMode,
+		lowBandwidth: config.lowBandwidth,
+		namedTunnel: {
+			configured: hasToken && Boolean(publicUrl),
+			hasToken,
+			publicUrl,
+			localPort: config.namedTunnelPort,
+		},
+	};
+}
+
+/** Read sanitized Web Share config (never exposing raw Cloudflare Tunnel tokens). */
+export function getWebShareConfigSummary(configFilePath = getDefaultConfigFilePath()): WebShareConfigSummary {
+	return toConfigSummary(loadWebShareConfig(configFilePath));
+}
+
+/** Persist Web Share preferences & Cloudflare Named Tunnel configuration securely (0o600). */
+export function saveWebShareConfig(patch: WebShareConfigPatch): WebShareConfigSummary {
+	const configFilePath = patch.configFilePath ?? getDefaultConfigFilePath();
+	const current = loadWebShareConfig(configFilePath);
+
+	let nextPublicUrl = current.namedTunnelPublicUrl;
+	if (patch.namedTunnelPublicUrl !== undefined) {
+		if (patch.namedTunnelPublicUrl === null || !patch.namedTunnelPublicUrl.trim()) {
+			nextPublicUrl = null;
+		} else {
+			const normalized = normalizeNamedTunnelPublicUrl(patch.namedTunnelPublicUrl);
+			if (!normalized) {
+				throw new Error("Invalid public URL. Enter a valid HTTPS domain such as https://study.example.com");
+			}
+			nextPublicUrl = normalized;
+		}
+	}
+
+	let nextToken = current.namedTunnelToken;
+	if (patch.clearNamedToken) {
+		nextToken = null;
+	} else if (patch.namedTunnelToken === null) {
+		nextToken = null;
+	} else if (typeof patch.namedTunnelToken === "string" && patch.namedTunnelToken.trim()) {
+		const cleaned = sanitizeTunnelTokenInput(patch.namedTunnelToken);
+		if (cleaned) nextToken = cleaned;
+	}
+
+	const next: StoredWebShareConfig = {
+		...current,
+		tunnelMode: patch.tunnelMode === "named" ? "named" : patch.tunnelMode === "quick" ? "quick" : current.tunnelMode,
+		lowBandwidth: typeof patch.lowBandwidth === "boolean" ? patch.lowBandwidth : current.lowBandwidth,
+		namedTunnelToken: nextToken,
+		namedTunnelPublicUrl: nextPublicUrl,
+		namedTunnelPort:
+			patch.namedTunnelPort !== undefined ? normalizeNamedTunnelPort(patch.namedTunnelPort) : current.namedTunnelPort,
+	};
+
+	persistWebShareConfig(next, configFilePath);
+	return toConfigSummary(next);
 }
 
 function timingSafeEqualStr(a: string, b: string): boolean {
@@ -130,15 +330,17 @@ function parseAndStripShareCookie(cookieHeader: string | undefined): {
 	};
 }
 
-function isHttpsRequest(req: http.IncomingMessage): boolean {
+function isHttpsRequest(req: http.IncomingMessage, session?: InternalWebShareSession): boolean {
 	const xfp = String(req.headers["x-forwarded-proto"] ?? "").toLowerCase();
 	const cfv = String(req.headers["cf-visitor"] ?? "").toLowerCase();
 	const hostHdr = String(req.headers.host ?? "").toLowerCase();
+	const hasCfRay = typeof req.headers["cf-ray"] === "string" && req.headers["cf-ray"].length > 0;
 	return (
 		xfp.includes("https") ||
 		cfv.includes("https") ||
 		hostHdr.endsWith(".trycloudflare.com") ||
-		hostHdr.endsWith(".lhr.life")
+		hostHdr.endsWith(".lhr.life") ||
+		(hasCfRay && Boolean(session?.tunnelUrl?.startsWith("https://")))
 	);
 }
 
@@ -199,20 +401,47 @@ function rewriteRedirectLocation(location: string, targetPort: number): string {
 	return match[1] || "/";
 }
 
+function selectCompressionCodec(acceptEncoding: string): "br" | "gzip" | null {
+	if (!acceptEncoding) return null;
+	if (/\bbr\b(?!\s*;\s*q=0(?:\.0+)?\b)/i.test(acceptEncoding)) return "br";
+	if (/\bgzip\b(?!\s*;\s*q=0(?:\.0+)?\b)/i.test(acceptEncoding)) return "gzip";
+	return null;
+}
+
+function appendVaryHeader(existing: string | string[] | number | undefined, token: string): string {
+	const parts = (Array.isArray(existing) ? existing.join(",") : String(existing ?? ""))
+		.split(",")
+		.map((part) => part.trim())
+		.filter(Boolean);
+	if (!parts.some((part) => part.toLowerCase() === token.toLowerCase())) {
+		parts.push(token);
+	}
+	return parts.join(", ");
+}
+
+function headerToString(value: string | string[] | number | undefined): string {
+	if (value === undefined) return "";
+	return Array.isArray(value) ? value.join(",") : String(value);
+}
+
 function forwardToUpstream(
 	session: InternalWebShareSession,
 	req: http.IncomingMessage,
 	res: http.ServerResponse,
+	parsedUrl: URL,
 	strippedCookieHeader: string | undefined,
 ) {
+	const clientAcceptEncoding = String(req.headers["accept-encoding"] ?? "");
 	const outHeaders: http.OutgoingHttpHeaders = {};
 	for (const [key, val] of Object.entries(req.headers)) {
 		const lower = key.toLowerCase();
 		if (
 			HOP_BY_HOP_HEADERS.has(lower) ||
 			lower === "cookie" ||
+			lower === "accept-encoding" ||
 			lower === "x-learnharness-desktop" ||
 			lower === "x-lh-web-share-remote" ||
+			lower === "x-lh-web-share-lite" ||
 			lower === "host"
 		) {
 			continue;
@@ -220,6 +449,8 @@ function forwardToUpstream(
 		if (val !== undefined) outHeaders[lower] = val;
 	}
 	if (strippedCookieHeader) outHeaders["cookie"] = strippedCookieHeader;
+	// Ask loopback upstream for uncompressed bytes so our proxy compresses once at the edge (Brotli/Gzip).
+	outHeaders["accept-encoding"] = "identity";
 	outHeaders["host"] = `127.0.0.1:${session.targetPort}`;
 	if (req.headers.origin !== undefined) {
 		outHeaders["origin"] = `http://127.0.0.1:${session.targetPort}`;
@@ -234,9 +465,13 @@ function forwardToUpstream(
 		outHeaders["x-learnharness-desktop"] = session.desktopApiSecret;
 	}
 	outHeaders["x-lh-web-share-remote"] = "1";
+	if (session.lowBandwidth) {
+		outHeaders["x-lh-web-share-lite"] = "1";
+	}
 
 	const upstreamReq = http.request(
 		{
+			agent: upstreamAgent,
 			hostname: "127.0.0.1",
 			port: session.targetPort,
 			method: req.method,
@@ -244,6 +479,8 @@ function forwardToUpstream(
 			headers: outHeaders,
 		},
 		(upstreamRes) => {
+			res.socket?.setNoDelay?.(true);
+			const statusCode = upstreamRes.statusCode ?? 502;
 			const resHeaders: http.OutgoingHttpHeaders = {};
 			for (const [key, val] of Object.entries(upstreamRes.headers)) {
 				const lower = key.toLowerCase();
@@ -253,13 +490,80 @@ function forwardToUpstream(
 			if (typeof resHeaders.location === "string") {
 				resHeaders.location = rewriteRedirectLocation(resHeaders.location, session.targetPort);
 			}
-			const ctRaw = resHeaders["content-type"];
-			const ctStr = Array.isArray(ctRaw) ? ctRaw.join(",") : String(ctRaw ?? "");
-			if (/text\/event-stream/i.test(ctStr)) {
+			const ctStr = headerToString(resHeaders["content-type"]);
+			const isSse = /text\/event-stream/i.test(ctStr);
+			if (isSse) {
 				resHeaders["cache-control"] = "no-cache, no-transform";
 				resHeaders["x-accel-buffering"] = "no";
+			} else if ((req.method === "GET" || req.method === "HEAD") && statusCode === 200) {
+				const existingCc = headerToString(resHeaders["cache-control"]).toLowerCase();
+				if (parsedUrl.pathname.startsWith("/_next/static/")) {
+					resHeaders["cache-control"] = "public, max-age=31536000, immutable";
+				} else if (
+					!parsedUrl.pathname.startsWith("/api/") &&
+					(STATIC_CACHEABLE_ASSET_RE.test(parsedUrl.pathname) || STATIC_CACHEABLE_EXT_RE.test(parsedUrl.pathname)) &&
+					!existingCc.includes("no-store") &&
+					!existingCc.includes("private")
+				) {
+					resHeaders["cache-control"] = "public, max-age=86400, stale-while-revalidate=604800";
+				}
 			}
-			res.writeHead(upstreamRes.statusCode ?? 502, resHeaders);
+
+			const existingEncoding = headerToString(resHeaders["content-encoding"]).trim().toLowerCase();
+			const cacheControlStr = headerToString(resHeaders["cache-control"]).toLowerCase();
+			const contentLengthRaw = headerToString(resHeaders["content-length"]).trim();
+			const contentLength = contentLengthRaw ? Number.parseInt(contentLengthRaw, 10) : Number.NaN;
+			const codec = selectCompressionCodec(clientAcceptEncoding);
+			const canCompress =
+				codec !== null &&
+				req.method !== "HEAD" &&
+				statusCode >= 200 &&
+				statusCode !== 204 &&
+				statusCode !== 205 &&
+				statusCode !== 304 &&
+				!isSse &&
+				(!existingEncoding || existingEncoding === "identity") &&
+				!cacheControlStr.includes("no-transform") &&
+				(!Number.isFinite(contentLength) || contentLength >= MIN_COMPRESS_BYTES) &&
+				COMPRESSIBLE_CONTENT_TYPE_RE.test(ctStr);
+
+			if (canCompress) {
+				delete resHeaders["content-length"];
+				delete resHeaders["accept-ranges"];
+				if (typeof resHeaders.etag === "string" && resHeaders.etag.startsWith('"')) {
+					resHeaders.etag = `W/${resHeaders.etag}`;
+				}
+				resHeaders["content-encoding"] = codec;
+				resHeaders["vary"] = appendVaryHeader(resHeaders["vary"], "Accept-Encoding");
+
+				const compressor =
+					codec === "br"
+						? zlib.createBrotliCompress({
+								params: {
+									[zlib.constants.BROTLI_PARAM_QUALITY]: 4,
+									[zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+								},
+							})
+						: zlib.createGzip({ level: 6 });
+
+				res.writeHead(statusCode, resHeaders);
+				res.flushHeaders?.();
+				upstreamRes.on("error", () => compressor.destroy());
+				compressor.on("error", () => {
+					if (!res.destroyed) res.destroy();
+					upstreamRes.destroy();
+				});
+				res.on("close", () => {
+					if (!res.writableEnded) {
+						compressor.destroy();
+						upstreamRes.destroy();
+					}
+				});
+				upstreamRes.pipe(compressor).pipe(res);
+				return;
+			}
+
+			res.writeHead(statusCode, resHeaders);
 			res.flushHeaders?.();
 			upstreamRes.pipe(res);
 		},
@@ -323,7 +627,7 @@ function handleProxyRequest(
 	}
 
 	if (req.method === "GET" && parsedUrl.pathname === "/__share/logout") {
-		const isHttps = isHttpsRequest(req);
+		const isHttps = isHttpsRequest(req, session);
 		sendHtml(
 			res,
 			200,
@@ -349,7 +653,7 @@ function handleProxyRequest(
 			return;
 		}
 		const maxAge = Math.max(60, Math.floor((session.expiresAt - Date.now()) / 1000));
-		const isHttps = isHttpsRequest(req);
+		const isHttps = isHttpsRequest(req, session);
 		const cookieAttrs = [
 			`${WEB_SHARE_COOKIE}=${session.cookieSecret}`,
 			"Path=/",
@@ -379,10 +683,10 @@ function handleProxyRequest(
 	}
 
 	session.lastClientAt = Date.now();
-	forwardToUpstream(session, req, res, strippedHeader);
+	forwardToUpstream(session, req, res, parsedUrl, strippedHeader);
 }
 
-function listenOnHost(server: http.Server, host: string): Promise<number> {
+function listenOnHost(server: http.Server, host: string, desiredPort = 0): Promise<number> {
 	return new Promise<number>((resolve, reject) => {
 		const onError = (err: Error) => {
 			server.off("listening", onListening);
@@ -399,11 +703,14 @@ function listenOnHost(server: http.Server, host: string): Promise<number> {
 		};
 		server.once("error", onError);
 		server.once("listening", onListening);
-		server.listen(0, host);
+		server.listen(desiredPort, host);
 	});
 }
 
-async function bindProxyServer(sessionRef: { current: InternalWebShareSession | null }): Promise<{ server: http.Server; port: number }> {
+async function bindProxyServer(
+	sessionRef: { current: InternalWebShareSession | null },
+	desiredPort = 0,
+): Promise<{ server: http.Server; port: number }> {
 	const server = http.createServer((req, res) => {
 		const session = sessionRef.current;
 		if (!session) {
@@ -424,16 +731,46 @@ async function bindProxyServer(sessionRef: { current: InternalWebShareSession | 
 
 	let port: number;
 	try {
-		port = await listenOnHost(server, "0.0.0.0");
-	} catch {
-		port = await listenOnHost(server, "127.0.0.1");
+		port = await listenOnHost(server, "0.0.0.0", desiredPort);
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException).code;
+		if (desiredPort > 0 && code === "EADDRINUSE") {
+			throw new Error(`Port ${desiredPort} is already in use by another process.`);
+		}
+		if (desiredPort > 0 && code !== "EADDRNOTAVAIL" && code !== "EAFNOSUPPORT") {
+			throw err;
+		}
+		try {
+			port = await listenOnHost(server, "127.0.0.1", desiredPort);
+		} catch (fallbackErr) {
+			const fallbackCode = (fallbackErr as NodeJS.ErrnoException).code;
+			if (desiredPort > 0 && fallbackCode === "EADDRINUSE") {
+				throw new Error(`Port ${desiredPort} is already in use by another process.`);
+			}
+			throw fallbackErr;
+		}
 	}
 	server.unref?.();
 	return { server, port };
 }
 
-function launchTunnelForSession(session: InternalWebShareSession): void {
+function clearSessionTimers(session: InternalWebShareSession): void {
+	if (session.expiryTimer) {
+		clearTimeout(session.expiryTimer);
+		session.expiryTimer = null;
+	}
+	if (session.reconnectTimer) {
+		clearTimeout(session.reconnectTimer);
+		session.reconnectTimer = null;
+	}
+}
+
+function launchTunnelForSession(session: InternalWebShareSession, isReconnect = false): void {
 	if (!session.tunnelEnabled || session.closed) return;
+	if (session.reconnectTimer) {
+		clearTimeout(session.reconnectTimer);
+		session.reconnectTimer = null;
+	}
 	if (session.tunnelHandle) {
 		try {
 			session.tunnelHandle.close();
@@ -443,21 +780,54 @@ function launchTunnelForSession(session: InternalWebShareSession): void {
 		session.tunnelHandle = null;
 	}
 	const gen = ++session.tunnelGeneration;
-	session.tunnelStatus = "starting";
-	session.tunnelUrl = null;
-	session.tunnelError = null;
+	session.tunnelStatus = isReconnect ? "reconnecting" : "starting";
+	if (!isReconnect) {
+		session.tunnelUrl = null;
+		session.tunnelError = null;
+	}
 	const pingPath = `/__probe/${encodeURIComponent(session.probeToken)}`;
 	try {
 		const handle = session.tunnelSpawner(session.port, {
 			pingPath,
 			onReady: (url) => {
 				if (session.closed || session.tunnelGeneration !== gen) return;
+				session.everReady = true;
+				session.reconnectAttempts = 0;
 				session.tunnelStatus = "ready";
 				session.tunnelUrl = url;
 				session.tunnelError = null;
 			},
 			onError: (msg) => {
 				if (session.closed || session.tunnelGeneration !== gen) return;
+				if (session.tunnelHandle) {
+					try {
+						session.tunnelHandle.close();
+					} catch {
+						// ignore
+					}
+					session.tunnelHandle = null;
+				}
+				const shouldReconnect =
+					session.autoReconnect &&
+					!session.closed &&
+					session.expiresAt > Date.now() &&
+					(session.tunnelMode === "named" || session.everReady);
+				if (shouldReconnect) {
+					session.reconnectAttempts += 1;
+					session.tunnelStatus = "reconnecting";
+					session.tunnelError = msg;
+					const delay =
+						session.reconnectDelayMs ??
+						Math.min(30_000, 2_000 * 2 ** Math.min(4, session.reconnectAttempts - 1));
+					session.reconnectTimer = setTimeout(() => {
+						session.reconnectTimer = null;
+						if (!session.closed && session.tunnelGeneration === gen) {
+							launchTunnelForSession(session, true);
+						}
+					}, delay);
+					session.reconnectTimer.unref?.();
+					return;
+				}
 				session.tunnelStatus = "error";
 				session.tunnelUrl = null;
 				session.tunnelError = msg;
@@ -487,10 +857,7 @@ function teardownSync() {
 	state.session = null;
 	if (!session) return;
 	session.closed = true;
-	if (session.expiryTimer) {
-		clearTimeout(session.expiryTimer);
-		session.expiryTimer = null;
-	}
+	clearSessionTimers(session);
 	if (session.tunnelHandle) {
 		try {
 			session.tunnelHandle.close();
@@ -507,10 +874,18 @@ function teardownSync() {
 	}
 }
 
-function toSessionInfo(session: InternalWebShareSession | null): WebShareSessionInfo {
+function toSessionInfo(
+	session: InternalWebShareSession | null,
+	configFilePath = session?.configFilePath ?? getDefaultConfigFilePath(),
+): WebShareSessionInfo {
+	const summary = getWebShareConfigSummary(configFilePath);
 	if (!session || session.closed || session.expiresAt <= Date.now()) {
 		return {
 			active: false,
+			tunnelMode: summary.tunnelMode,
+			lowBandwidth: summary.lowBandwidth,
+			namedTunnel: summary.namedTunnel,
+			reconnectAttempts: 0,
 			tunnelStatus: "idle",
 			tunnelUrl: null,
 			tunnelError: null,
@@ -531,6 +906,10 @@ function toSessionInfo(session: InternalWebShareSession | null): WebShareSession
 		port: session.port,
 		addresses: session.addresses,
 		recommendedAddress: session.recommendedAddress,
+		tunnelMode: session.tunnelMode,
+		lowBandwidth: session.lowBandwidth,
+		namedTunnel: summary.namedTunnel,
+		reconnectAttempts: session.reconnectAttempts,
 		tunnelStatus: session.tunnelStatus,
 		tunnelUrl: session.tunnelUrl,
 		tunnelError: session.tunnelError,
@@ -541,15 +920,15 @@ function toSessionInfo(session: InternalWebShareSession | null): WebShareSession
 	};
 }
 
-/** Return the current host Web Share session status (or inactive status if closed/expired). */
-export function getWebShareStatus(): WebShareSessionInfo {
+/** Return the current host Web Share session status (or inactive status + saved config if closed/expired). */
+export function getWebShareStatus(configFilePath?: string): WebShareSessionInfo {
 	const state = getGlobalState();
 	const session = state.session;
 	if (session && (session.closed || session.expiresAt <= Date.now())) {
 		teardownSync();
-		return toSessionInfo(null);
+		return toSessionInfo(null, configFilePath);
 	}
-	return toSessionInfo(session);
+	return toSessionInfo(session, configFilePath);
 }
 
 /** Close any active Web Share proxy server and public HTTPS tunnel immediately. */
@@ -559,10 +938,7 @@ export async function closeWebShareSession(): Promise<boolean> {
 	state.session = null;
 	if (!session) return false;
 	session.closed = true;
-	if (session.expiryTimer) {
-		clearTimeout(session.expiryTimer);
-		session.expiryTimer = null;
-	}
+	clearSessionTimers(session);
 	if (session.tunnelHandle) {
 		try {
 			session.tunnelHandle.close();
@@ -582,23 +958,50 @@ export async function closeWebShareSession(): Promise<boolean> {
 	return true;
 }
 
-/** Start (or refresh/reuse) the authenticated Web Share proxy + optional HTTPS tunnel. */
+/** Start (or refresh/reuse) the authenticated Web Share proxy + Quick or Cloudflare Named HTTPS tunnel. */
 export async function startWebShareSession(options: StartWebShareOptions): Promise<WebShareSessionInfo> {
+	const configFilePath = options.configFilePath ?? getDefaultConfigFilePath();
+	let cfg = loadWebShareConfig(configFilePath);
 	const state = getGlobalState();
 	const existing = state.session;
 	const wantTunnel = options.tunnel !== false;
-	const ttlMs = Math.max(5_000, options.ttlMs ?? WEB_SHARE_TTL_MS);
+	const tunnelMode = options.tunnelMode ?? cfg.tunnelMode;
+	const lowBandwidth = typeof options.lowBandwidth === "boolean" ? options.lowBandwidth : cfg.lowBandwidth;
 
-	if (
+	if (wantTunnel && tunnelMode === "named") {
+		if (!cfg.namedTunnelPublicUrl) {
+			throw new Error("Cloudflare Named Tunnel Public URL is not configured.");
+		}
+		if (!cfg.namedTunnelToken && !options.tunnelSpawner) {
+			throw new Error("Cloudflare Named Tunnel Token is not configured.");
+		}
+	}
+
+	const expectedPort = tunnelMode === "named" ? cfg.namedTunnelPort : 0;
+	const defaultTtl = tunnelMode === "named" ? WEB_SHARE_NAMED_TTL_MS : WEB_SHARE_TTL_MS;
+	const ttlMs = Math.max(5_000, options.ttlMs ?? defaultTtl);
+
+	const canReuseExisting =
 		existing &&
 		!existing.closed &&
 		existing.expiresAt > Date.now() &&
 		existing.targetPort === options.targetPort &&
-		!options.refresh
-	) {
+		existing.tunnelMode === tunnelMode &&
+		(expectedPort === 0 || existing.port === expectedPort) &&
+		!options.refresh;
+
+	if (canReuseExisting) {
 		existing.addresses = rankLanAddresses(options.interfaces);
 		existing.recommendedAddress =
 			existing.addresses.find((a) => a.recommended)?.address ?? existing.addresses[0]?.address ?? null;
+		existing.lowBandwidth = lowBandwidth;
+		existing.configFilePath = configFilePath;
+		if (options.reconnectDelayMs !== undefined) {
+			existing.reconnectDelayMs = options.reconnectDelayMs;
+		}
+		if (options.autoReconnect !== undefined) {
+			existing.autoReconnect = options.autoReconnect;
+		}
 		if (wantTunnel && !existing.tunnelEnabled) {
 			existing.tunnelEnabled = true;
 		}
@@ -608,21 +1011,54 @@ export async function startWebShareSession(options: StartWebShareOptions): Promi
 		if (wantTunnel && (existing.tunnelStatus === "error" || existing.tunnelStatus === "idle")) {
 			launchTunnelForSession(existing);
 		}
-		return toSessionInfo(existing);
+		return toSessionInfo(existing, configFilePath);
 	}
 
 	await closeWebShareSession();
 
+	let pairToken: string;
+	let cookieSecret: string;
+	if (tunnelMode === "named") {
+		if (options.refresh || !cfg.persistentPairToken || !cfg.persistentCookieSecret) {
+			pairToken = crypto.randomBytes(24).toString("base64url");
+			cookieSecret = crypto.randomBytes(32).toString("base64url");
+			cfg = {
+				...cfg,
+				persistentPairToken: pairToken,
+				persistentCookieSecret: cookieSecret,
+			};
+			persistWebShareConfig(cfg, configFilePath);
+		} else {
+			pairToken = cfg.persistentPairToken;
+			cookieSecret = cfg.persistentCookieSecret;
+		}
+	} else {
+		pairToken = crypto.randomBytes(24).toString("base64url");
+		cookieSecret = crypto.randomBytes(32).toString("base64url");
+	}
+
+	const resolvedSpawner: PhoneTunnelSpawner =
+		options.tunnelSpawner ??
+		(tunnelMode === "named"
+			? (boundPort, callbacks) =>
+					startCloudflareNamedTunnel({
+						port: boundPort,
+						token: cfg.namedTunnelToken!,
+						publicUrl: cfg.namedTunnelPublicUrl!,
+						callbacks,
+					})
+			: defaultPhoneTunnelSpawner);
+
 	const sessionRef: { current: InternalWebShareSession | null } = { current: null };
-	const { server, port } = await bindProxyServer(sessionRef);
+	const { server, port } = await bindProxyServer(sessionRef, expectedPort);
 	const addresses = rankLanAddresses(options.interfaces);
 	const recommendedAddress =
 		addresses.find((a) => a.recommended)?.address ?? addresses[0]?.address ?? null;
 
 	const session: InternalWebShareSession = {
 		id: crypto.randomUUID(),
-		pairToken: crypto.randomBytes(24).toString("base64url"),
-		cookieSecret: crypto.randomBytes(32).toString("base64url"),
+		pairToken,
+		cookieSecret,
 		probeToken: crypto.randomBytes(12).toString("base64url"),
 		targetPort: options.targetPort,
 		desktopApiSecret: options.desktopApiSecret ?? process.env.LH_DESKTOP_API_SECRET ?? null,
@@ -631,12 +1067,20 @@ export async function startWebShareSession(options: StartWebShareOptions): Promi
 		addresses,
 		recommendedAddress,
 		tunnelEnabled: wantTunnel,
-		tunnelSpawner: options.tunnelSpawner ?? defaultPhoneTunnelSpawner,
+		tunnelMode,
+		lowBandwidth,
+		configFilePath,
+		tunnelSpawner: resolvedSpawner,
 		tunnelStatus: wantTunnel ? "starting" : "idle",
 		tunnelUrl: null,
 		tunnelError: null,
 		tunnelHandle: null,
 		tunnelGeneration: 0,
+		everReady: false,
+		autoReconnect: options.autoReconnect !== false,
+		reconnectAttempts: 0,
+		reconnectDelayMs: options.reconnectDelayMs,
+		reconnectTimer: null,
 		expiresAt: Date.now() + ttlMs,
 		ttlMs,
 		lastClientAt: null,
@@ -657,5 +1101,5 @@ export async function startWebShareSession(options: StartWebShareOptions): Promi
 		launchTunnelForSession(session);
 	}
 
-	return toSessionInfo(session);
+	return toSessionInfo(session, configFilePath);
 }

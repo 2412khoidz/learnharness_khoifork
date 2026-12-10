@@ -105,9 +105,13 @@ export {
 } from "./phone-upload.ts";
 export {
 	closeWebShareSession,
+	getWebShareConfigSummary,
 	getWebShareStatus,
+	saveWebShareConfig,
 	startWebShareSession,
 	type StartWebShareOptions,
+	type WebShareConfigPatch,
+	type WebShareConfigSummary,
 } from "./web-share.ts";
 
 export * from "./recall-review-progress.ts";

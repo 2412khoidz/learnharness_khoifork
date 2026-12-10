@@ -137,7 +137,9 @@ function startSshTunnel(port: number, callbacks: TunnelSpawnerCallbacks): { clos
 	};
 }
 
-function extractCloudflareDiagnostic(text: string): string | null {
+export { waitForTunnelReadiness };
+
+export function extractCloudflareDiagnostic(text: string): string | null {
 	const cleaned = text.replace(ANSI_CSI_RE, "");
 	const lines = cleaned
 		.split(/\r?\n/)
@@ -165,6 +167,7 @@ function startCloudflareTunnel(
 			"--no-autoupdate",
 			"--edge-ip-version", "4",
 			"--protocol", "http2",
+			"--retries", "15",
 			"--url", `http://127.0.0.1:${port}`,
 		],
 		{ stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
@@ -320,6 +323,139 @@ export function defaultPhoneTunnelSpawner(port: number, callbacks: TunnelSpawner
 				activeHandle.close();
 				activeHandle = null;
 			}
+		},
+	};
+}
+
+export interface NamedCloudflareTunnelOptions {
+	port: number;
+	token: string;
+	publicUrl: string;
+	callbacks: TunnelSpawnerCallbacks;
+}
+
+/** Spawn a Cloudflare Named Tunnel using HTTP/2 over IPv4 and TUNNEL_TOKEN in env (never argv). */
+export function startCloudflareNamedTunnel(options: NamedCloudflareTunnelOptions): { close: () => void } {
+	let closed = false;
+	let child: ReturnType<typeof spawn> | null = null;
+	let startupTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const killChild = () => {
+		if (!child) return;
+		try {
+			child.kill();
+		} catch {
+			// ignore child kill errors
+		}
+		child = null;
+	};
+
+	const clearTimer = () => {
+		if (startupTimer) {
+			clearTimeout(startupTimer);
+			startupTimer = null;
+		}
+	};
+
+	void ensureCloudflaredBinary()
+		.catch(() => null)
+		.then((binaryPath) => {
+			if (closed) return;
+			if (!binaryPath) {
+				options.callbacks.onError("cloudflared binary unavailable");
+				return;
+			}
+
+			const spawned = spawn(
+				binaryPath,
+				[
+					"tunnel",
+					"--no-autoupdate",
+					"--edge-ip-version", "4",
+					"--protocol", "http2",
+					"--retries", "15",
+					"run",
+				],
+				{
+					stdio: ["ignore", "pipe", "pipe"],
+					windowsHide: true,
+					env: { ...process.env, TUNNEL_TOKEN: options.token },
+				},
+			);
+			child = spawned;
+
+			let settled = false;
+			let verifying = false;
+			let lastErrorDetail: string | null = null;
+
+			const failTunnel = (message: string) => {
+				if (closed) return;
+				settled = true;
+				clearTimer();
+				killChild();
+				const reason = lastErrorDetail && !message.includes(lastErrorDetail) ? `${message}: ${lastErrorDetail}` : message;
+				options.callbacks.onError(reason);
+			};
+
+			startupTimer = setTimeout(() => {
+				if (!settled && !closed) {
+					failTunnel("Cloudflare Named Tunnel startup timed out");
+				}
+			}, CF_TUNNEL_STARTUP_TIMEOUT_MS);
+			startupTimer.unref?.();
+
+			const handleOutput = (chunk: Buffer | string) => {
+				if (closed) return;
+				const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+				const diagnostic = extractCloudflareDiagnostic(text);
+				if (diagnostic) lastErrorDetail = diagnostic;
+				if (!settled && !verifying && /Registered tunnel connection/i.test(text)) {
+					verifying = true;
+					clearTimer();
+					void waitForTunnelReadiness(options.publicUrl, options.callbacks.pingPath || "/", () => closed || settled).then(
+						(live) => {
+							if (closed || settled) return;
+							settled = true;
+							if (live) {
+								options.callbacks.onReady(options.publicUrl);
+							} else {
+								failTunnel(
+									`Tunnel connected, but ${options.publicUrl} did not reach local port ${options.port}. Verify Cloudflare Zero Trust Public Hostname points to http://127.0.0.1:${options.port}.`,
+								);
+							}
+						},
+					);
+				}
+			};
+
+			spawned.stdout?.on("data", handleOutput);
+			spawned.stderr?.on("data", handleOutput);
+			spawned.on("error", (err) => {
+				if (closed) return;
+				if (!lastErrorDetail && err?.message) lastErrorDetail = err.message;
+				failTunnel("Failed to launch cloudflared Named Tunnel");
+			});
+			spawned.on("close", (code) => {
+				if (closed) return;
+				clearTimer();
+				if (child === spawned) child = null;
+				if (!settled) {
+					failTunnel(`Cloudflare Named Tunnel exited unexpectedly (${code ?? "unknown"})`);
+				} else {
+					const msg = lastErrorDetail
+						? `Cloudflare Named Tunnel disconnected (${lastErrorDetail})`
+						: `Cloudflare Named Tunnel disconnected (${code ?? "unknown"})`;
+					options.callbacks.onError(msg);
+				}
+			});
+		});
+
+	return {
+		close() {
+			if (closed) return;
+			closed = true;
+			clearTimer();
+			killChild();
 		},
 	};
 }

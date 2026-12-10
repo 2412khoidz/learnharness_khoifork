@@ -1,18 +1,33 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { CheckCircle2Icon, CopyIcon, GlobeIcon, PowerIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	CheckCircle2Icon,
+	CopyIcon,
+	GaugeIcon,
+	GlobeIcon,
+	PowerIcon,
+	RefreshCwIcon,
+	Settings2Icon,
+	ShieldCheckIcon,
+	WifiIcon,
+	XIcon,
+} from "lucide-react";
 import {
 	buildWebShareLanUrl,
+	DEFAULT_NAMED_TUNNEL_PORT,
 	encodeQrMatrix,
 	qrSvgPath,
 	type WebShareSessionInfo,
+	type WebShareTunnelMode,
 } from "@/src/core";
 import { HostDialog } from "@/components/host-dialog";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/hint";
 
 const POLL_MS = 1_800;
+
+type ShareTab = "quick" | "named" | "lan";
 
 /** Host-side trigger & QR/link dialog for sharing the full ChronoHarness web app. */
 export function WebShareButton({ variant = "header" }: { variant?: "header" | "footer" } = {}) {
@@ -21,9 +36,15 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 	const [info, setInfo] = useState<WebShareSessionInfo | null>(null);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState("");
-	const [connectionMode, setConnectionMode] = useState<"tunnel" | "lan">("tunnel");
+	const [activeTab, setActiveTab] = useState<ShareTab>("quick");
 	const [selectedAddress, setSelectedAddress] = useState("");
 	const [copied, setCopied] = useState(false);
+	const [lowBandwidth, setLowBandwidth] = useState(true);
+	const [namedPublicUrl, setNamedPublicUrl] = useState("");
+	const [namedTokenInput, setNamedTokenInput] = useState("");
+	const [namedPort, setNamedPort] = useState(String(DEFAULT_NAMED_TUNNEL_PORT));
+	const [showNamedConfig, setShowNamedConfig] = useState(false);
+	const formHydratedForOpenRef = useRef(false);
 
 	const applyInfo = useCallback((next: WebShareSessionInfo) => {
 		if (next.remoteClient) {
@@ -31,6 +52,9 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 			return;
 		}
 		setInfo(next);
+		if (typeof next.lowBandwidth === "boolean") {
+			setLowBandwidth(next.lowBandwidth);
+		}
 		if (next.addresses && next.addresses.length > 0) {
 			setSelectedAddress((prev) =>
 				prev && next.addresses!.some((a) => a.address === prev)
@@ -56,21 +80,23 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 		};
 	}, [applyInfo]);
 
-	const startOrRefresh = useCallback(
-		async (action: "start" | "refresh") => {
+	const postWebShare = useCallback(
+		async (body: Record<string, unknown>) => {
 			setLoading(true);
 			setError("");
 			try {
 				const res = await fetch("/api/web-share", {
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ action }),
+					body: JSON.stringify(body),
 				});
 				const payload = (await res.json().catch(() => ({}))) as Partial<WebShareSessionInfo> & { error?: string };
 				if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
 				applyInfo(payload as WebShareSessionInfo);
+				return payload as WebShareSessionInfo;
 			} catch (err) {
-				setError(err instanceof Error ? err.message : "Failed to start Web Share");
+				setError(err instanceof Error ? err.message : "Failed to update Web Share");
+				return null;
 			} finally {
 				setLoading(false);
 			}
@@ -94,13 +120,48 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 		}
 	}, [applyInfo]);
 
-	// Auto-start when dialog opens if not already running, and poll while open.
+	// Reset hydration flag when closing dialog so next open picks up latest saved config cleanly.
+	useEffect(() => {
+		if (!open) {
+			formHydratedForOpenRef.current = false;
+			setError("");
+		}
+	}, [open]);
+
+	// Fetch status on dialog open, hydrate fields, auto-start when ready, and poll while open.
 	useEffect(() => {
 		if (!open || remoteClient) return;
 		let cancelled = false;
-		if (!info?.active) {
-			void startOrRefresh("start");
-		}
+
+		const initOnOpen = async () => {
+			try {
+				const res = await fetch("/api/web-share", { cache: "no-store" });
+				const data = res.ok ? ((await res.json()) as WebShareSessionInfo) : null;
+				if (cancelled || !data) return;
+				applyInfo(data);
+
+				if (!formHydratedForOpenRef.current) {
+					formHydratedForOpenRef.current = true;
+					const savedMode: WebShareTunnelMode = data.tunnelMode === "named" ? "named" : "quick";
+					setActiveTab(savedMode);
+					setNamedPublicUrl(data.namedTunnel?.publicUrl ?? "");
+					setNamedPort(String(data.namedTunnel?.localPort ?? DEFAULT_NAMED_TUNNEL_PORT));
+					setNamedTokenInput("");
+					setShowNamedConfig(savedMode === "named" && !data.namedTunnel?.configured);
+				}
+
+				if (!data.active) {
+					if (data.tunnelMode === "named" && !data.namedTunnel?.configured) {
+						return;
+					}
+					await postWebShare({ action: "start" });
+				}
+			} catch {
+				// Ignore transient polling hiccups
+			}
+		};
+
+		void initOnOpen();
 		const interval = setInterval(() => {
 			void fetch("/api/web-share", { cache: "no-store" })
 				.then(async (res) => (res.ok ? ((await res.json()) as WebShareSessionInfo) : null))
@@ -113,7 +174,71 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 			cancelled = true;
 			clearInterval(interval);
 		};
-	}, [open, remoteClient, info?.active, startOrRefresh, applyInfo]);
+	}, [open, remoteClient, applyInfo, postWebShare]);
+
+	const toggleLowBandwidth = useCallback(async () => {
+		const next = !lowBandwidth;
+		setLowBandwidth(next);
+		await postWebShare({ action: "save-config", lowBandwidth: next });
+	}, [lowBandwidth, postWebShare]);
+
+	const switchMode = useCallback(
+		async (tab: ShareTab) => {
+			setError("");
+			setActiveTab(tab);
+			if (tab === "lan") return;
+			if (tab === "quick") {
+				setShowNamedConfig(false);
+				if (!info?.active || info.tunnelMode !== "quick") {
+					await postWebShare({ action: "start", tunnelMode: "quick", lowBandwidth });
+				}
+				return;
+			}
+			// Named tunnel tab
+			const configured = Boolean(info?.namedTunnel?.configured);
+			if (!configured) {
+				setShowNamedConfig(true);
+				return;
+			}
+			if (!info?.active || info.tunnelMode !== "named") {
+				await postWebShare({ action: "start", tunnelMode: "named", lowBandwidth });
+			}
+		},
+		[info, lowBandwidth, postWebShare],
+	);
+
+	const saveAndConnectNamed = useCallback(
+		async (e: React.FormEvent) => {
+			e.preventDefault();
+			const portNum = Number.parseInt(namedPort, 10);
+			const result = await postWebShare({
+				action: "start",
+				tunnelMode: "named",
+				lowBandwidth,
+				namedTunnelPublicUrl: namedPublicUrl.trim(),
+				namedTunnelPort: Number.isInteger(portNum) ? portNum : DEFAULT_NAMED_TUNNEL_PORT,
+				...(namedTokenInput.trim() ? { namedTunnelToken: namedTokenInput.trim() } : {}),
+			});
+			if (result) {
+				setNamedTokenInput("");
+				setShowNamedConfig(false);
+				setActiveTab("named");
+			}
+		},
+		[lowBandwidth, namedPort, namedPublicUrl, namedTokenInput, postWebShare],
+	);
+
+	const clearNamedToken = useCallback(async () => {
+		const updated = await postWebShare({
+			action: "save-config",
+			clearNamedToken: true,
+			tunnelMode: "quick",
+		});
+		if (updated) {
+			setNamedTokenInput("");
+			setShowNamedConfig(true);
+		}
+	}, [postWebShare]);
 
 	const addresses = info?.addresses ?? [];
 	const hasLan = addresses.length > 0 && Boolean(info?.port) && Boolean(info?.token);
@@ -122,8 +247,11 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 			? buildWebShareLanUrl(selectedAddress, info.port, info.token)
 			: info?.lanShareUrl ?? null;
 	const tunnelReadyUrl = info?.tunnelStatus === "ready" && info.shareUrl ? info.shareUrl : null;
-	const useTunnel = connectionMode === "tunnel";
-	const activeUrl = useTunnel ? tunnelReadyUrl : lanUrl;
+	const activeSessionMatchesTab =
+		activeTab === "lan"
+			? Boolean(lanUrl)
+			: Boolean(info?.active && (info.tunnelMode ?? "quick") === activeTab && tunnelReadyUrl);
+	const activeUrl = activeTab === "lan" ? lanUrl : activeSessionMatchesTab ? tunnelReadyUrl : null;
 
 	const qr = useMemo(() => {
 		if (!activeUrl) return null;
@@ -136,6 +264,9 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 	const expiryLabel = info?.expiresAt
 		? new Date(info.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
 		: null;
+	const displayPort = Number.parseInt(namedPort, 10) || info?.namedTunnel?.localPort || DEFAULT_NAMED_TUNNEL_PORT;
+	const hasSavedNamedToken = Boolean(info?.namedTunnel?.hasToken);
+	const namedConfigured = Boolean(info?.namedTunnel?.configured);
 
 	return (
 		<>
@@ -158,7 +289,9 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 					{info?.active && (
 						<span
 							aria-label="Web Share active"
-							className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+							className={`size-1.5 shrink-0 rounded-full ${
+								info.tunnelStatus === "reconnecting" ? "bg-amber-500 animate-pulse" : "bg-emerald-500"
+							}`}
 						/>
 					)}
 				</button>
@@ -174,7 +307,7 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 				frame={
 					<div
 						data-testid="web-share-dialog"
-						className="w-[min(430px,calc(100vw-2rem))] rounded-2xl border border-border bg-card p-5 text-card-foreground shadow-xl outline-none"
+						className="max-h-[88vh] w-[min(470px,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-border bg-card p-5 text-card-foreground shadow-xl outline-none"
 					/>
 				}
 				backdropProps={{
@@ -187,7 +320,7 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 							<div>
 								<h2 className="text-sm font-semibold text-foreground">Share ChronoHarness Web App</h2>
 								<p className="text-xs text-muted-foreground">
-									Open the full ChronoHarness interface on any browser (no install or API key needed).
+									Open the full ChronoHarness interface on any browser (HTTP/2 · Brotli/Gzip · Cache).
 								</p>
 							</div>
 							<button
@@ -200,178 +333,380 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 							</button>
 						</div>
 
-						{loading && !info?.active ? (
-							<div className="flex h-48 items-center justify-center rounded-xl border border-dashed border-border text-sm text-muted-foreground">
+						{/* Mode switcher */}
+						<div className="inline-flex w-full rounded-lg border border-border bg-muted/40 p-0.5 text-xs">
+							<button
+								type="button"
+								data-testid="web-share-mode-tunnel"
+								aria-pressed={activeTab === "quick"}
+								onClick={() => void switchMode("quick")}
+								className={`flex-1 rounded-md px-2 py-1.5 font-medium transition-colors ${
+									activeTab === "quick" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+								}`}
+							>
+								Quick HTTPS
+							</button>
+							<button
+								type="button"
+								data-testid="web-share-mode-named"
+								aria-pressed={activeTab === "named"}
+								onClick={() => void switchMode("named")}
+								className={`flex-1 rounded-md px-2 py-1.5 font-medium transition-colors ${
+									activeTab === "named" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+								}`}
+							>
+								Named Tunnel
+							</button>
+							{hasLan && (
+								<button
+									type="button"
+									data-testid="web-share-mode-lan"
+									aria-pressed={activeTab === "lan"}
+									onClick={() => void switchMode("lan")}
+									className={`inline-flex flex-1 items-center justify-center gap-1 rounded-md px-2 py-1.5 font-medium transition-colors ${
+										activeTab === "lan" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+									}`}
+								>
+									<WifiIcon className="size-3" aria-hidden />
+									Same Wi-Fi
+								</button>
+							)}
+						</div>
+
+						{/* 5G Low-Bandwidth toggle */}
+						<button
+							type="button"
+							data-testid="web-share-low-bandwidth"
+							aria-pressed={lowBandwidth}
+							disabled={loading}
+							onClick={() => void toggleLowBandwidth()}
+							className="flex w-full items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/30 px-3 py-2 text-left transition-colors hover:bg-muted/50"
+						>
+							<div className="flex min-w-0 items-center gap-2">
+								<GaugeIcon className={`size-4 shrink-0 ${lowBandwidth ? "text-emerald-500" : "text-muted-foreground"}`} aria-hidden />
+								<div className="min-w-0">
+									<div className="text-xs font-medium text-foreground">5G / Low-Bandwidth Mode</div>
+									<div className="truncate text-[11px] text-muted-foreground">
+										Brotli/Gzip · Hard static cache · Lighter UI for weak 5G & 2013 Mac
+									</div>
+								</div>
+							</div>
+							<span
+								className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+									lowBandwidth ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" : "bg-muted text-muted-foreground"
+								}`}
+							>
+								{lowBandwidth ? "ON" : "OFF"}
+							</span>
+						</button>
+
+						{error && (
+							<div className="flex flex-col gap-2 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
+								<p>{error}</p>
+								<div className="flex flex-wrap gap-2">
+									<Button
+										type="button"
+										variant="outline"
+										size="xs"
+										onClick={() =>
+											void postWebShare({
+												action: "start",
+												tunnelMode: activeTab === "named" ? "named" : "quick",
+												lowBandwidth,
+											})
+										}
+									>
+										<RefreshCwIcon className="size-3" aria-hidden />
+										Retry
+									</Button>
+									{activeTab === "named" && (
+										<Button type="button" variant="outline" size="xs" onClick={() => setShowNamedConfig(true)}>
+											<Settings2Icon className="size-3" aria-hidden />
+											Edit config
+										</Button>
+									)}
+								</div>
+							</div>
+						)}
+
+						{/* Cloudflare Named Tunnel setup form */}
+						{activeTab === "named" && (showNamedConfig || !namedConfigured) ? (
+							<form onSubmit={(e) => void saveAndConnectNamed(e)} className="flex flex-col gap-2.5 rounded-xl border border-border bg-muted/20 p-3.5 text-xs">
+								<div className="flex items-center justify-between gap-2">
+									<span className="font-semibold text-foreground">Cloudflare Named Tunnel</span>
+									{namedConfigured && (
+										<button
+											type="button"
+											onClick={() => setShowNamedConfig(false)}
+											className="text-[11px] text-muted-foreground underline hover:text-foreground"
+										>
+											Cancel
+										</button>
+									)}
+								</div>
+
+								<label className="flex flex-col gap-1">
+									<span className="text-[11px] text-muted-foreground">Public Hostname URL (HTTPS)</span>
+									<input
+										type="text"
+										data-testid="web-share-named-url"
+										placeholder="https://study.yourdomain.com"
+										value={namedPublicUrl}
+										onChange={(e) => setNamedPublicUrl(e.target.value)}
+										className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary"
+										required
+									/>
+								</label>
+
+								<label className="flex flex-col gap-1">
+									<div className="flex items-center justify-between gap-2">
+										<span className="text-[11px] text-muted-foreground">Cloudflare Tunnel Token</span>
+										{hasSavedNamedToken && (
+											<span className="inline-flex items-center gap-1 text-[10px] text-emerald-600 dark:text-emerald-400">
+												<ShieldCheckIcon className="size-3" aria-hidden />
+												Token saved
+												<button
+													type="button"
+													onClick={() => void clearNamedToken()}
+													className="ml-1 text-destructive underline"
+												>
+													Clear
+												</button>
+											</span>
+										)}
+									</div>
+									<input
+										type="password"
+										data-testid="web-share-named-token"
+										placeholder={hasSavedNamedToken ? "Saved (leave blank to keep)" : "Paste tunnel token"}
+										value={namedTokenInput}
+										onChange={(e) => setNamedTokenInput(e.target.value)}
+										className="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+										required={!hasSavedNamedToken}
+									/>
+								</label>
+
+								<label className="flex flex-col gap-1">
+									<span className="text-[11px] text-muted-foreground">Fixed Local Proxy Port</span>
+									<input
+										type="number"
+										min={1024}
+										max={65535}
+										data-testid="web-share-named-port"
+										value={namedPort}
+										onChange={(e) => setNamedPort(e.target.value)}
+										className="h-8 w-32 rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+										required
+									/>
+								</label>
+
+								<div className="rounded-lg border border-border/70 bg-background/80 p-2.5 text-[11px] leading-relaxed text-muted-foreground">
+									In Cloudflare Zero Trust → Networks → Tunnels → Public Hostname, set Service Type{" "}
+									<strong className="text-foreground">HTTP</strong> and URL{" "}
+									<code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">
+										127.0.0.1:{displayPort}
+									</code>
+									. Runs over HTTP/2 + IPv4 with auto-reconnect and a fixed bookmarkable link.
+								</div>
+
+								<Button type="submit" size="sm" disabled={loading || !namedPublicUrl.trim() || (!hasSavedNamedToken && !namedTokenInput.trim())}>
+									{loading ? "Saving & Connecting…" : "Save & Connect Named Tunnel"}
+								</Button>
+							</form>
+						) : loading && !info?.active ? (
+							<div className="flex h-44 items-center justify-center rounded-xl border border-dashed border-border text-sm text-muted-foreground">
 								Starting authenticated share proxy…
 							</div>
-						) : error ? (
-							<div className="flex flex-col items-center gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-center text-sm text-destructive">
-								<p>{error}</p>
-								<Button type="button" variant="outline" size="sm" onClick={() => void startOrRefresh("start")}>
-									<RefreshCwIcon className="size-3.5" aria-hidden />
-									Retry
-								</Button>
-							</div>
+						) : activeTab !== "lan" && !activeUrl ? (
+							info?.tunnelStatus === "starting" || info?.tunnelStatus === "reconnecting" || !info ? (
+								<div className="flex h-44 w-full flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-border px-4 text-center text-sm text-muted-foreground">
+									<span>
+										{info?.tunnelStatus === "reconnecting"
+											? `Tunnel dropped — reconnecting automatically (attempt #${info.reconnectAttempts ?? 1})…`
+											: activeTab === "named"
+												? "Connecting Cloudflare Named Tunnel (HTTP/2)…"
+												: "Opening secure HTTPS link…"}
+									</span>
+									{info?.tunnelError && (
+										<span className="max-w-full truncate text-[11px] text-amber-600 dark:text-amber-400">
+											{info.tunnelError}
+										</span>
+									)}
+									{hasLan && (
+										<Button type="button" variant="outline" size="sm" onClick={() => setActiveTab("lan")}>
+											Use Same Wi-Fi link now
+										</Button>
+									)}
+								</div>
+							) : activeTab === "named" && info.tunnelMode !== "named" && namedConfigured ? (
+								<div className="flex w-full flex-col gap-2.5 rounded-xl border border-border/80 bg-muted/40 p-4 text-xs text-muted-foreground">
+									<p>
+										Named Tunnel is configured for <strong className="text-foreground">{info.namedTunnel?.publicUrl}</strong>{" "}
+										(port {info.namedTunnel?.localPort}).
+									</p>
+									<div className="flex flex-wrap gap-2">
+										<Button
+											type="button"
+											size="sm"
+											onClick={() => void postWebShare({ action: "start", tunnelMode: "named", lowBandwidth })}
+										>
+											Connect Named Tunnel
+										</Button>
+										<Button type="button" variant="outline" size="sm" onClick={() => setShowNamedConfig(true)}>
+											<Settings2Icon className="size-3.5" aria-hidden />
+											Edit config
+										</Button>
+									</div>
+								</div>
+							) : (
+								<div className="flex w-full flex-col gap-2.5 rounded-xl border border-border/80 bg-muted/40 p-4 text-xs text-muted-foreground">
+									<p>
+										HTTPS tunnel unavailable{info?.tunnelError ? ` (${info.tunnelError})` : ""}.
+										{hasLan ? " Switch to Same Wi-Fi or click Refresh link to retry." : " Click Refresh link to retry."}
+									</p>
+									{activeTab === "named" && (
+										<Button type="button" variant="outline" size="sm" onClick={() => setShowNamedConfig(true)} className="self-start">
+											<Settings2Icon className="size-3.5" aria-hidden />
+											Edit Named Tunnel config
+										</Button>
+									)}
+								</div>
+							)
 						) : (
 							<div className="flex flex-col items-center gap-3">
-								{hasLan && (
-									<div className="inline-flex w-full rounded-lg border border-border bg-muted/40 p-0.5 text-xs">
+								{activeTab === "named" && (
+									<div className="flex w-full items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+										<span>Fixed Named Tunnel · HTTP/2 · Auto-reconnect</span>
 										<button
 											type="button"
-											data-testid="web-share-mode-tunnel"
-											aria-pressed={useTunnel}
-											onClick={() => setConnectionMode("tunnel")}
-											className={`flex-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
-												useTunnel ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
-											}`}
+											onClick={() => setShowNamedConfig(true)}
+											className="inline-flex items-center gap-1 font-medium underline"
 										>
-											Any network (HTTPS)
-										</button>
-										<button
-											type="button"
-											data-testid="web-share-mode-lan"
-											aria-pressed={!useTunnel}
-											onClick={() => setConnectionMode("lan")}
-											className={`flex-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
-												!useTunnel ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
-											}`}
-										>
-											Same Wi-Fi (LAN)
+											<Settings2Icon className="size-3" aria-hidden />
+											Config
 										</button>
 									</div>
 								)}
 
-								{useTunnel && !tunnelReadyUrl ? (
-									info?.tunnelStatus === "starting" || !info ? (
-										<div className="flex h-48 w-full flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border px-4 text-center text-sm text-muted-foreground">
-											<span>Opening secure HTTPS link…</span>
-											{hasLan && (
-												<Button type="button" variant="outline" size="sm" onClick={() => setConnectionMode("lan")}>
-													Use Same Wi-Fi link now
-												</Button>
-											)}
-										</div>
-									) : (
-										<div className="flex w-full flex-col gap-2.5 rounded-xl border border-border/80 bg-muted/40 p-4 text-sm text-muted-foreground">
-											<p>
-												HTTPS tunnel unavailable{info?.tunnelError ? ` (${info.tunnelError})` : ""}.
-												{hasLan ? " Switch to Same Wi-Fi (LAN) or retry." : " Click Refresh link to retry."}
-											</p>
-										</div>
-									)
-								) : (
-									<>
-										{qr && (
-											<div className="rounded-xl border border-border bg-white p-3 shadow-xs">
-												<svg
-													role="img"
-													aria-label="QR code to open ChronoHarness web app"
-													viewBox={`-4 -4 ${qr.size + 8} ${qr.size + 8}`}
-													className="size-44"
-													shapeRendering="crispEdges"
-												>
-													<rect x={-4} y={-4} width={qr.size + 8} height={qr.size + 8} fill="#ffffff" />
-													<path d={qr.path} fill="#09090b" />
-												</svg>
-											</div>
-										)}
-
-										{!useTunnel && addresses.length > 1 && (
-											<label className="flex w-full items-center gap-2 text-xs text-muted-foreground">
-												<span className="shrink-0">Network IP</span>
-												<select
-													aria-label="Network IP"
-													value={selectedAddress}
-													onChange={(e) => setSelectedAddress(e.target.value)}
-													className="h-8 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-primary"
-												>
-													{addresses.map((cand) => (
-														<option key={cand.address} value={cand.address}>
-															{cand.address} ({cand.interfaceName}){cand.recommended ? " · Recommended" : ""}
-														</option>
-													))}
-												</select>
-											</label>
-										)}
-
-										{activeUrl && (
-											<div className="flex w-full items-center gap-1.5 rounded-lg border border-border/80 bg-muted/30 px-2.5 py-1.5">
-												<code
-													data-testid="web-share-url"
-													className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
-												>
-													{activeUrl}
-												</code>
-												<Button
-													type="button"
-													variant="outline"
-													size="xs"
-													data-testid="web-share-copy"
-													onClick={() => {
-														void navigator.clipboard
-															?.writeText(activeUrl)
-															.then(() => {
-																setCopied(true);
-																setTimeout(() => setCopied(false), 1600);
-															})
-															.catch(() => {});
-													}}
-												>
-													{copied ? (
-														<>
-															<CheckCircle2Icon className="size-3 text-emerald-500" aria-hidden />
-															Copied
-														</>
-													) : (
-														<>
-															<CopyIcon className="size-3" aria-hidden />
-															Copy
-														</>
-													)}
-												</Button>
-											</div>
-										)}
-									</>
+								{qr && (
+									<div className="rounded-xl border border-border bg-white p-3 shadow-xs">
+										<svg
+											role="img"
+											aria-label="QR code to open ChronoHarness web app"
+											viewBox={`-4 -4 ${qr.size + 8} ${qr.size + 8}`}
+											className="size-40"
+											shapeRendering="crispEdges"
+										>
+											<rect x={-4} y={-4} width={qr.size + 8} height={qr.size + 8} fill="#ffffff" />
+											<path d={qr.path} fill="#09090b" />
+										</svg>
+									</div>
 								)}
 
-								<div className="flex w-full items-center justify-between gap-2 text-[11px] text-muted-foreground">
-									<span>
-										{info?.lastClientAt ? "Browser connected" : "Waiting for browser…"}
-										{expiryLabel ? ` · expires ${expiryLabel}` : ""}
-									</span>
-									<span>Closes when host exits</span>
-								</div>
+								{activeTab === "lan" && addresses.length > 1 && (
+									<label className="flex w-full items-center gap-2 text-xs text-muted-foreground">
+										<span className="shrink-0">Network IP</span>
+										<select
+											aria-label="Network IP"
+											value={selectedAddress}
+											onChange={(e) => setSelectedAddress(e.target.value)}
+											className="h-8 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-primary"
+										>
+											{addresses.map((cand) => (
+												<option key={cand.address} value={cand.address}>
+													{cand.address} ({cand.interfaceName}){cand.recommended ? " · Recommended" : ""}
+												</option>
+											))}
+										</select>
+									</label>
+								)}
 
-								<p className="w-full text-[11px] leading-relaxed text-muted-foreground">
-									On older Macs (2013), open in <strong>Firefox</strong> or <strong>Chrome</strong>. Closing this popup keeps sharing running.
-								</p>
-
-								<div className="flex w-full items-center justify-between gap-2 pt-1">
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										disabled={loading}
-										data-testid="web-share-refresh"
-										onClick={() => void startOrRefresh("refresh")}
-									>
-										<RefreshCwIcon className="size-3.5" aria-hidden />
-										Refresh link
-									</Button>
-									<Button
-										type="button"
-										variant="destructive"
-										size="sm"
-										disabled={loading}
-										data-testid="web-share-stop"
-										onClick={() => void stopSharing()}
-									>
-										<PowerIcon className="size-3.5" aria-hidden />
-										Stop sharing
-									</Button>
-								</div>
+								{activeUrl && (
+									<div className="flex w-full items-center gap-1.5 rounded-lg border border-border/80 bg-muted/30 px-2.5 py-1.5">
+										<code
+											data-testid="web-share-url"
+											className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
+										>
+											{activeUrl}
+										</code>
+										<Button
+											type="button"
+											variant="outline"
+											size="xs"
+											data-testid="web-share-copy"
+											onClick={() => {
+												void navigator.clipboard
+													?.writeText(activeUrl)
+													.then(() => {
+														setCopied(true);
+														setTimeout(() => setCopied(false), 1600);
+													})
+													.catch(() => {});
+											}}
+										>
+											{copied ? (
+												<>
+													<CheckCircle2Icon className="size-3 text-emerald-500" aria-hidden />
+													Copied
+												</>
+											) : (
+												<>
+													<CopyIcon className="size-3" aria-hidden />
+													Copy
+												</>
+											)}
+										</Button>
+									</div>
+								)}
 							</div>
 						)}
+
+						<div className="flex w-full items-center justify-between gap-2 text-[11px] text-muted-foreground">
+							<span>
+								{info?.lastClientAt ? "Browser connected" : "Waiting for browser…"}
+								{expiryLabel ? ` · expires ${expiryLabel}` : ""}
+							</span>
+							<span>{info?.tunnelMode === "named" ? "Fixed bookmark link" : "Closes when host exits"}</span>
+						</div>
+
+						<p className="w-full text-[11px] leading-relaxed text-muted-foreground">
+							{info?.tunnelMode === "named"
+								? "Named Tunnel keeps the same bookmarkable URL across network drops and restarts. Click Refresh link only if you want to revoke the old link."
+								: "On older Macs (2013), open in Firefox or Chrome. Closing this popup keeps sharing running."}
+						</p>
+
+						<div className="flex w-full items-center justify-between gap-2 pt-1">
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								disabled={loading}
+								data-testid="web-share-refresh"
+								onClick={() =>
+									void postWebShare({
+										action: "refresh",
+										tunnelMode: activeTab === "named" ? "named" : info?.tunnelMode ?? "quick",
+										lowBandwidth,
+									})
+								}
+							>
+								<RefreshCwIcon className="size-3.5" aria-hidden />
+								Refresh link
+							</Button>
+							{info?.active && (
+								<Button
+									type="button"
+									variant="destructive"
+									size="sm"
+									disabled={loading}
+									data-testid="web-share-stop"
+									onClick={() => void stopSharing()}
+								>
+									<PowerIcon className="size-3.5" aria-hidden />
+									Stop sharing
+								</Button>
+							)}
+						</div>
 					</div>
 				)}
 			</HostDialog>

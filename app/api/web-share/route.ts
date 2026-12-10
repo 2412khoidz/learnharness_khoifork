@@ -1,8 +1,18 @@
 import { NextResponse } from "next/server";
-import { closeWebShareSession, getWebShareStatus, startWebShareSession } from "@/src/server";
+import type { WebShareTunnelMode } from "@/src/core";
+import {
+	closeWebShareSession,
+	getWebShareStatus,
+	saveWebShareConfig,
+	startWebShareSession,
+} from "@/src/server";
 
 function isRemoteClient(request: Request): boolean {
 	return request.headers.get("x-lh-web-share-remote") === "1";
+}
+
+function isLowBandwidthRemoteClient(request: Request): boolean {
+	return request.headers.get("x-lh-web-share-lite") === "1";
 }
 
 function resolveTargetPort(request: Request): number {
@@ -22,12 +32,24 @@ function resolveTargetPort(request: Request): number {
 	}
 }
 
+interface WebSharePostBody {
+	action?: unknown;
+	tunnel?: unknown;
+	tunnelMode?: unknown;
+	lowBandwidth?: unknown;
+	namedTunnelToken?: unknown;
+	clearNamedToken?: unknown;
+	namedTunnelPublicUrl?: unknown;
+	namedTunnelPort?: unknown;
+}
+
 export async function GET(request: Request) {
 	if (isRemoteClient(request)) {
 		return NextResponse.json(
 			{
 				active: false,
 				remoteClient: true,
+				lowBandwidth: isLowBandwidthRemoteClient(request),
 				tunnelStatus: "idle",
 				tunnelUrl: null,
 				tunnelError: null,
@@ -47,19 +69,87 @@ export async function POST(request: Request) {
 			{ status: 403, headers: { "Cache-Control": "no-store" } },
 		);
 	}
-	let body: { action?: unknown; tunnel?: unknown } = {};
+	let body: WebSharePostBody = {};
 	try {
 		const text = await request.text();
-		if (text.trim()) body = JSON.parse(text) as { action?: unknown; tunnel?: unknown };
+		if (text.trim()) body = JSON.parse(text) as WebSharePostBody;
 	} catch {
 		return NextResponse.json({ error: "Invalid JSON body" }, { status: 400, headers: { "Cache-Control": "no-store" } });
 	}
-	const info = await startWebShareSession({
-		targetPort: resolveTargetPort(request),
-		refresh: body.action === "refresh",
-		tunnel: body.tunnel !== false,
-	});
-	return NextResponse.json(info, { headers: { "Cache-Control": "no-store" } });
+
+	const action = typeof body.action === "string" ? body.action : "start";
+	const tunnelMode: WebShareTunnelMode | undefined =
+		body.tunnelMode === "named" ? "named" : body.tunnelMode === "quick" ? "quick" : undefined;
+	const lowBandwidth = typeof body.lowBandwidth === "boolean" ? body.lowBandwidth : undefined;
+	const hasConfigFields =
+		tunnelMode !== undefined ||
+		lowBandwidth !== undefined ||
+		body.namedTunnelToken !== undefined ||
+		body.clearNamedToken === true ||
+		body.namedTunnelPublicUrl !== undefined ||
+		body.namedTunnelPort !== undefined;
+
+	try {
+		if (hasConfigFields || action === "save-config") {
+			saveWebShareConfig({
+				tunnelMode,
+				lowBandwidth,
+				namedTunnelToken:
+					body.namedTunnelToken === null
+						? null
+						: typeof body.namedTunnelToken === "string"
+							? body.namedTunnelToken
+							: undefined,
+				clearNamedToken: body.clearNamedToken === true,
+				namedTunnelPublicUrl:
+					body.namedTunnelPublicUrl === null
+						? null
+						: typeof body.namedTunnelPublicUrl === "string"
+							? body.namedTunnelPublicUrl
+							: undefined,
+				namedTunnelPort:
+					typeof body.namedTunnelPort === "number"
+						? body.namedTunnelPort
+						: typeof body.namedTunnelPort === "string" && body.namedTunnelPort.trim()
+							? Number.parseInt(body.namedTunnelPort, 10)
+							: undefined,
+			});
+		}
+
+		if (action === "save-config") {
+			const current = getWebShareStatus();
+			const onlyLowBandwidthToggled =
+				current.active &&
+				tunnelMode === undefined &&
+				body.namedTunnelToken === undefined &&
+				body.clearNamedToken !== true &&
+				body.namedTunnelPublicUrl === undefined &&
+				body.namedTunnelPort === undefined;
+			if (onlyLowBandwidthToggled && lowBandwidth !== undefined) {
+				const updated = await startWebShareSession({
+					targetPort: resolveTargetPort(request),
+					tunnel: true,
+					lowBandwidth,
+				});
+				return NextResponse.json(updated, { headers: { "Cache-Control": "no-store" } });
+			}
+			return NextResponse.json(current, { headers: { "Cache-Control": "no-store" } });
+		}
+
+		const info = await startWebShareSession({
+			targetPort: resolveTargetPort(request),
+			refresh: action === "refresh",
+			tunnel: body.tunnel !== false,
+			tunnelMode,
+			lowBandwidth,
+		});
+		return NextResponse.json(info, { headers: { "Cache-Control": "no-store" } });
+	} catch (err) {
+		return NextResponse.json(
+			{ error: err instanceof Error ? err.message : "Failed to configure or start Web Share" },
+			{ status: 400, headers: { "Cache-Control": "no-store" } },
+		);
+	}
 }
 
 export async function DELETE(request: Request) {
