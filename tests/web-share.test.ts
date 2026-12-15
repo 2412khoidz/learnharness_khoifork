@@ -6,6 +6,10 @@ import path from "node:path";
 import { after, before, it } from "node:test";
 import zlib from "node:zlib";
 import {
+	closePhoneUploadSession,
+	createPhoneUploadSession,
+} from "../src/server/phone-upload.ts";
+import {
 	closeWebShareSession,
 	getWebShareConfigSummary,
 	getWebShareStatus,
@@ -451,6 +455,27 @@ it("persists Named Tunnel config securely without token leakage, binds fixed por
 		headers: { cookie: bookmarkCookie },
 	});
 	assert.equal(afterRestartHome.status, 200);
+
+	// Active Mobile Companion session reuses Named Tunnel and /p/<token>/ping routes through Web Share proxy cleanly
+	const phoneSession = await createPhoneUploadSession({
+		host: "127.0.0.1",
+		enableTunnel: true,
+	});
+	try {
+		assert.equal(phoneSession.tunnelStatus, "ready");
+		assert.equal(phoneSession.tunnelUrl, "https://study.example.com");
+
+		const pingRes = await fetch(`http://127.0.0.1:${fixedPort}/p/${encodeURIComponent(phoneSession.token)}/ping`);
+		assert.equal(pingRes.status, 200);
+		assert.equal(await pingRes.text(), "ok");
+
+		const hitsBeforeBadPhone = upstreamHitCount;
+		const badPhoneRes = await fetch(`http://127.0.0.1:${fixedPort}/p/invalid-phone-token/ping`);
+		assert.equal(badPhoneRes.status, 404);
+		assert.equal(upstreamHitCount, hitsBeforeBadPhone, "invalid /p/* must never hit Next.js upstream");
+	} finally {
+		await closePhoneUploadSession(phoneSession.sessionId);
+	}
 
 	// Explicit refresh revokes the permanent bookmark & old cookie
 	const rotated = await startWebShareSession({

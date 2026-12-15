@@ -20,7 +20,9 @@ import {
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import {
 	defaultPhoneTunnelSpawner,
+	handleActivePhoneCompanionRequest,
 	rankLanAddresses,
+	registerNamedTunnelProvider,
 	startCloudflareNamedTunnel,
 	type PhoneTunnelSpawner,
 } from "./phone-upload.ts";
@@ -144,6 +146,20 @@ function getGlobalState(): GlobalWebShareState {
 	}
 	if (!g[GLOBAL_KEY].hooksAttached) {
 		g[GLOBAL_KEY].hooksAttached = true;
+		registerNamedTunnelProvider(() => {
+			const active = getGlobalState().session;
+			if (
+				active &&
+				!active.closed &&
+				active.expiresAt > Date.now() &&
+				active.tunnelMode === "named" &&
+				active.tunnelStatus === "ready" &&
+				active.tunnelUrl
+			) {
+				return { url: active.tunnelUrl };
+			}
+			return null;
+		});
 		const cleanup = () => {
 			teardownSync();
 		};
@@ -623,6 +639,16 @@ function handleProxyRequest(
 			"Cache-Control": "no-store",
 		});
 		res.end(req.method === "HEAD" ? undefined : "ok");
+		return;
+	}
+
+	if (parsedUrl.pathname.startsWith("/p/")) {
+		if (handleActivePhoneCompanionRequest(req, res)) {
+			session.lastClientAt = Date.now();
+			return;
+		}
+		res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+		res.end("No active Mobile Companion session.");
 		return;
 	}
 

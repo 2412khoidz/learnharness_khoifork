@@ -37,6 +37,8 @@ const SESSION_TTL_MS = 60 * 60 * 1000;
 const TUNNEL_IDLE_TTL_MS = 60 * 60 * 1000;
 const STANDBY_HEALTH_RECHECK_MS = 10_000;
 const STANDBY_LHR_RECHECK_MS = 4_000;
+const STANDBY_MAX_RECONNECT_ATTEMPTS = 6;
+const CF_RATE_LIMIT_COOLDOWN_MS = 3 * 60 * 1000;
 const SSH_TUNNEL_STARTUP_TIMEOUT_MS = 20_000;
 const CF_TUNNEL_STARTUP_TIMEOUT_MS = 28_000;
 const CF_TUNNEL_MAX_ATTEMPTS = 2;
@@ -44,6 +46,22 @@ const CF_TUNNEL_RETRY_DELAY_MS = 1_500;
 const ANSI_CSI_RE = new RegExp("\\x1b\\[[0-9;]*[A-Za-z]", "g");
 const LHR_URL_GLOBAL_RE = /https:\/\/[a-z0-9.-]+\.lhr\.life\b/gi;
 const CF_URL_RE = /https:\/\/[a-z0-9.-]+\.trycloudflare\.com\b/i;
+const CF_RATE_LIMIT_RE = /\b429\b|too many requests|tunnelstore request failed/i;
+
+export type NamedTunnelProvider = () => { url: string } | null;
+
+let cfQuickRateLimitedUntil = 0;
+let namedTunnelProvider: NamedTunnelProvider | null = null;
+
+/** Register a provider (e.g. Web Share Named Tunnel) that Mobile Companion can reuse to bypass Quick Tunnel 429 limits. */
+export function registerNamedTunnelProvider(provider: NamedTunnelProvider | null): void {
+	namedTunnelProvider = provider;
+}
+
+/** Test hook to clear cached Cloudflare 429 cooldown state. */
+export function resetCloudflareQuickCooldownForTests(): void {
+	cfQuickRateLimitedUntil = 0;
+}
 
 /** Extract the latest `*.lhr.life` URL emitted by `localhost.run` (handles periodic domain rotation). */
 export function extractLatestLhrUrl(text: string): string | null {
@@ -72,8 +90,8 @@ function startSshTunnel(port: number, callbacks: TunnelSpawnerCallbacks): { clos
 			"-o", "BatchMode=yes",
 			"-o", "ExitOnForwardFailure=yes",
 			"-o", "TCPKeepAlive=yes",
-			"-o", "ServerAliveInterval=15",
-			"-o", "ServerAliveCountMax=2",
+			"-o", "ServerAliveInterval=20",
+			"-o", "ServerAliveCountMax=3",
 			"-o", "ConnectTimeout=10",
 			"-T",
 			"-R", `80:127.0.0.1:${port}`,
@@ -326,6 +344,11 @@ export function defaultPhoneTunnelSpawner(port: number, callbacks: TunnelSpawner
 			if (closed) return;
 			activeHandle = null;
 			if (reason) lastCfError = reason;
+			if (reason && CF_RATE_LIMIT_RE.test(reason)) {
+				cfQuickRateLimitedUntil = Date.now() + CF_RATE_LIMIT_COOLDOWN_MS;
+				startFallback();
+				return;
+			}
 			if (attempt < CF_TUNNEL_MAX_ATTEMPTS) {
 				retryTimer = setTimeout(() => {
 					retryTimer = null;
@@ -338,17 +361,22 @@ export function defaultPhoneTunnelSpawner(port: number, callbacks: TunnelSpawner
 		});
 	};
 
-	void ensureCloudflaredBinary()
-		.catch(() => null)
-		.then((binaryPath) => {
-			if (closed) return;
-			if (!binaryPath) {
-				lastCfError = "cloudflared binary unavailable";
-				startFallback();
-				return;
-			}
-			launchCloudflareAttempt(binaryPath, 1);
-		});
+	if (Date.now() < cfQuickRateLimitedUntil) {
+		lastCfError = "Cloudflare Quick Tunnel temporarily rate-limited (429 cooldown)";
+		startFallback();
+	} else {
+		void ensureCloudflaredBinary()
+			.catch(() => null)
+			.then((binaryPath) => {
+				if (closed) return;
+				if (!binaryPath) {
+					lastCfError = "cloudflared binary unavailable";
+					startFallback();
+					return;
+				}
+				launchCloudflareAttempt(binaryPath, 1);
+			});
+	}
 
 	return {
 		close() {
@@ -576,6 +604,7 @@ interface InternalPhoneSession {
 	tunnelError: string | null;
 	tunnelHandle: { close: () => void } | null;
 	usesStandbyTunnel: boolean;
+	usesNamedTunnel: boolean;
 }
 
 function formatLanSignature(addresses: LanAddressCandidate[]): string {
@@ -592,11 +621,16 @@ interface StandbyTunnelState {
 	error: string | null;
 	lanSignature: string | null;
 	idleTimer: ReturnType<typeof setTimeout> | null;
+	reconnectTimer: ReturnType<typeof setTimeout> | null;
 	serverPromise: Promise<number> | null;
 	generation: number;
 	exitHookRegistered: boolean;
 	lastVerifiedAt: number;
 	usesDefaultSpawner: boolean;
+	everReady: boolean;
+	reconnectAttempts: number;
+	spawner: PhoneTunnelSpawner | null;
+	reconnectDelayMs?: number;
 }
 
 const ACTIVE_SESSION_KEY = Symbol.for("learnharness.phoneUploadSession");
@@ -608,6 +642,16 @@ function getActiveSession(): InternalPhoneSession | null {
 
 function setActiveSession(session: InternalPhoneSession | null): void {
 	(globalThis as Record<symbol, unknown>)[ACTIVE_SESSION_KEY] = session;
+}
+
+/** Route an HTTP request directly to the active Mobile Companion session (used by Web Share Named Tunnel forwarding). */
+export function handleActivePhoneCompanionRequest(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+	const active = getActiveSession();
+	if (!active || active.closed || active.expiresAt <= Date.now()) {
+		return false;
+	}
+	handlePhoneRequest(active, req, res);
+	return true;
 }
 
 function getStandbyTunnel(): StandbyTunnelState {
@@ -624,11 +668,15 @@ function getStandbyTunnel(): StandbyTunnelState {
 			error: null,
 			lanSignature: null,
 			idleTimer: null,
+			reconnectTimer: null,
 			serverPromise: null,
 			generation: 0,
 			exitHookRegistered: false,
 			lastVerifiedAt: 0,
 			usesDefaultSpawner: false,
+			everReady: false,
+			reconnectAttempts: 0,
+			spawner: null,
 		};
 		store[STANDBY_TUNNEL_KEY] = state;
 	}
@@ -741,6 +789,9 @@ async function ensureStandbyTunnel(options?: {
 	tunnelSpawner?: PhoneTunnelSpawner;
 	lanSignature?: string;
 	healthCheck?: (url: string, pingPath: string) => Promise<boolean>;
+	reconnectDelayMs?: number;
+	autoReconnect?: boolean;
+	preserveReconnectCount?: boolean;
 }): Promise<StandbyTunnelState> {
 	const standby = getStandbyTunnel();
 	const forceRestart = Boolean(options?.forceRestart);
@@ -776,6 +827,10 @@ async function ensureStandbyTunnel(options?: {
 	const port = await ensureStandbyServer(standby);
 	const gen = ++standby.generation;
 
+	if (standby.reconnectTimer) {
+		clearTimeout(standby.reconnectTimer);
+		standby.reconnectTimer = null;
+	}
 	if (standby.handle) {
 		try {
 			standby.handle.close();
@@ -785,6 +840,13 @@ async function ensureStandbyTunnel(options?: {
 		standby.handle = null;
 	}
 
+	if (!options?.preserveReconnectCount) {
+		standby.everReady = false;
+		standby.reconnectAttempts = 0;
+	}
+	const spawner = options?.tunnelSpawner ?? defaultPhoneTunnelSpawner;
+	standby.spawner = spawner;
+	standby.reconnectDelayMs = options?.reconnectDelayMs;
 	standby.status = "starting";
 	standby.url = null;
 	standby.error = null;
@@ -794,13 +856,14 @@ async function ensureStandbyTunnel(options?: {
 	syncStandbyToActiveSession(standby);
 	resetStandbyIdleTimer(standby);
 
-	const spawner = options?.tunnelSpawner ?? defaultPhoneTunnelSpawner;
 	const pingPath = `/__probe/${encodeURIComponent(standby.probeToken)}`;
 	try {
 		const handle = spawner(port, {
 			pingPath,
 			onReady: (url) => {
 				if (standby.generation !== gen) return;
+				standby.everReady = true;
+				standby.reconnectAttempts = 0;
 				standby.status = "ready";
 				standby.url = url;
 				standby.error = null;
@@ -809,10 +872,50 @@ async function ensureStandbyTunnel(options?: {
 			},
 			onError: (message) => {
 				if (standby.generation !== gen) return;
+				if (standby.handle) {
+					try {
+						standby.handle.close();
+					} catch {
+						// ignore
+					}
+					standby.handle = null;
+				}
+				standby.lastVerifiedAt = 0;
+				const active = getActiveSession();
+				const canReconnect =
+					options?.autoReconnect !== false &&
+					standby.everReady &&
+					Boolean(active && !active.closed && active.usesStandbyTunnel) &&
+					standby.reconnectAttempts < STANDBY_MAX_RECONNECT_ATTEMPTS;
+				if (canReconnect) {
+					standby.reconnectAttempts += 1;
+					standby.status = "starting";
+					standby.url = null;
+					standby.error = message;
+					syncStandbyToActiveSession(standby);
+					const delay =
+						standby.reconnectDelayMs ??
+						Math.min(20_000, 2_000 * 2 ** Math.min(3, standby.reconnectAttempts - 1));
+					standby.reconnectTimer = setTimeout(() => {
+						standby.reconnectTimer = null;
+						const currentActive = getActiveSession();
+						if (standby.generation === gen && currentActive && !currentActive.closed && currentActive.usesStandbyTunnel) {
+							void ensureStandbyTunnel({
+								forceRestart: true,
+								tunnelSpawner: standby.spawner ?? undefined,
+								lanSignature: standby.lanSignature ?? undefined,
+								reconnectDelayMs: standby.reconnectDelayMs,
+								autoReconnect: options?.autoReconnect,
+								preserveReconnectCount: true,
+							});
+						}
+					}, delay);
+					standby.reconnectTimer.unref?.();
+					return;
+				}
 				standby.status = "error";
 				standby.url = null;
 				standby.error = message;
-				standby.lastVerifiedAt = 0;
 				syncStandbyToActiveSession(standby);
 			},
 		});
@@ -844,6 +947,7 @@ export async function warmPhoneUploadTunnel(options?: {
 	tunnelSpawner?: PhoneTunnelSpawner;
 	interfaces?: NodeJS.Dict<os.NetworkInterfaceInfo[]>;
 	healthCheck?: (url: string, pingPath: string) => Promise<boolean>;
+	reconnectDelayMs?: number;
 }): Promise<void> {
 	try {
 		await ensureStandbyTunnel({
@@ -851,6 +955,7 @@ export async function warmPhoneUploadTunnel(options?: {
 			tunnelSpawner: options?.tunnelSpawner,
 			lanSignature: options?.interfaces ? formatLanSignature(rankLanAddresses(options.interfaces)) : undefined,
 			healthCheck: options?.healthCheck,
+			reconnectDelayMs: options?.reconnectDelayMs,
 		});
 	} catch {
 		// Pre-warm errors are surfaced lazily when opening the upload dialog.
@@ -864,6 +969,10 @@ export async function stopPhoneUploadTunnel(): Promise<void> {
 	if (standby.idleTimer) {
 		clearTimeout(standby.idleTimer);
 		standby.idleTimer = null;
+	}
+	if (standby.reconnectTimer) {
+		clearTimeout(standby.reconnectTimer);
+		standby.reconnectTimer = null;
 	}
 	if (standby.handle) {
 		try {
@@ -879,6 +988,10 @@ export async function stopPhoneUploadTunnel(): Promise<void> {
 	standby.lanSignature = null;
 	standby.lastVerifiedAt = 0;
 	standby.usesDefaultSpawner = false;
+	standby.everReady = false;
+	standby.reconnectAttempts = 0;
+	standby.spawner = null;
+	standby.reconnectDelayMs = undefined;
 	standby.port = 0;
 	const server = standby.server;
 	standby.server = null;
@@ -1374,6 +1487,7 @@ export interface CreatePhoneSessionOptions {
 	refreshTunnel?: boolean;
 	tunnelSpawner?: PhoneTunnelSpawner;
 	healthCheck?: (url: string, pingPath: string) => Promise<boolean>;
+	reconnectDelayMs?: number;
 }
 
 function toPhoneSessionInfo(session: InternalPhoneSession): PhoneUploadSessionInfo {
@@ -1396,14 +1510,26 @@ async function attachSessionToStandbyTunnel(
 		forceRestart?: boolean;
 		lanSignature: string;
 		healthCheck?: (url: string, pingPath: string) => Promise<boolean>;
+		reconnectDelayMs?: number;
 	},
 ): Promise<void> {
+	const named = namedTunnelProvider?.() ?? null;
+	if (named) {
+		session.usesNamedTunnel = true;
+		session.usesStandbyTunnel = false;
+		session.tunnelStatus = "ready";
+		session.tunnelUrl = named.url;
+		session.tunnelError = null;
+		return;
+	}
+	session.usesNamedTunnel = false;
 	try {
 		session.usesStandbyTunnel = true;
 		const standby = await ensureStandbyTunnel({
 			forceRestart: options.forceRestart,
 			lanSignature: options.lanSignature,
 			healthCheck: options.healthCheck,
+			reconnectDelayMs: options.reconnectDelayMs,
 		});
 		if (!session.closed && getActiveSession() === session) {
 			session.tunnelStatus = standby.status;
@@ -1431,10 +1557,11 @@ export async function createPhoneUploadSession(options: CreatePhoneSessionOption
 			existing.tunnelStatus = standby.status;
 			existing.tunnelUrl = standby.url;
 			existing.tunnelError = standby.error;
-		} else if ((existing.usesStandbyTunnel || options.enableTunnel) && options.enableTunnel !== false && !options.tunnelSpawner) {
+		} else if ((existing.usesStandbyTunnel || existing.usesNamedTunnel || options.enableTunnel) && options.enableTunnel !== false && !options.tunnelSpawner) {
 			await attachSessionToStandbyTunnel(existing, {
 				lanSignature: formatLanSignature(freshAddresses),
 				healthCheck: options.healthCheck,
+				reconnectDelayMs: options.reconnectDelayMs,
 			});
 		}
 		return toPhoneSessionInfo(existing);
@@ -1470,6 +1597,7 @@ export async function createPhoneUploadSession(options: CreatePhoneSessionOption
 		tunnelError: null,
 		tunnelHandle: null,
 		usesStandbyTunnel: false,
+		usesNamedTunnel: false,
 	};
 
 	const server = http.createServer((req, res) => {
@@ -1544,6 +1672,7 @@ export async function createPhoneUploadSession(options: CreatePhoneSessionOption
 				forceRestart: Boolean(options.refreshTunnel),
 				lanSignature: formatLanSignature(addresses),
 				healthCheck: options.healthCheck,
+				reconnectDelayMs: options.reconnectDelayMs,
 			});
 		}
 	}
@@ -1564,7 +1693,18 @@ export function pollPhoneUploadSession(sessionId: string, since = 0): PhoneUploa
 			tunnelError: null,
 		};
 	}
-	if (session.usesStandbyTunnel) {
+	if (session.usesNamedTunnel) {
+		const named = namedTunnelProvider?.() ?? null;
+		if (named) {
+			session.tunnelStatus = "ready";
+			session.tunnelUrl = named.url;
+			session.tunnelError = null;
+		} else {
+			session.tunnelStatus = "error";
+			session.tunnelUrl = null;
+			session.tunnelError = "Named Tunnel stopped";
+		}
+	} else if (session.usesStandbyTunnel) {
 		const standby = getStandbyTunnel();
 		session.tunnelStatus = standby.status;
 		session.tunnelUrl = standby.url;

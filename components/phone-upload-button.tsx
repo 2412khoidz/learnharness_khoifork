@@ -619,6 +619,11 @@ function PhoneUploadDialogBody({
 										? `Cross-network link unavailable${tunnelError ? ` (${tunnelError})` : ""}. Retry or switch to Same Wi-Fi (LAN).`
 										: `No LAN Wi-Fi or Ethernet IPv4 address was detected on this computer${tunnelError ? ` (${tunnelError})` : ""}. Connect both devices to the same network, then click Refresh QR.`}
 								</p>
+								{tunnelError && /429|tunnelstore/i.test(tunnelError) && (
+									<p className="text-xs text-muted-foreground">
+										Tip: Enable <strong>Share → Named Tunnel</strong> to bypass free quick-tunnel rate limits permanently.
+									</p>
+								)}
 								<div className="flex flex-wrap items-center gap-2">
 									<Button
 										type="button"

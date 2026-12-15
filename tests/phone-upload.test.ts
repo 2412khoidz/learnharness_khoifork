@@ -19,6 +19,7 @@ import {
 	extractLatestLhrUrl,
 	pollPhoneUploadSession,
 	rankLanAddresses,
+	registerNamedTunnelProvider,
 	saveAttachmentFile,
 	saveAttachmentImage,
 	stopPhoneUploadTunnel,
@@ -623,6 +624,59 @@ describe("phone upload cross-network tunnel support", () => {
 		assert.equal(session.tunnelStatus, "ready");
 		assert.equal(session.tunnelUrl, "https://fresh-ok.trycloudflare.com");
 		await closePhoneUploadSession(session.sessionId);
+	});
+
+	it("auto-reconnects standby tunnel when active session's tunnel drops unexpectedly", async () => {
+		await stopPhoneUploadTunnel();
+		let spawnCount = 0;
+		let latestCb: Parameters<PhoneTunnelSpawner>[1] | null = null;
+		const spawner: PhoneTunnelSpawner = (_port, cb) => {
+			const idx = ++spawnCount;
+			latestCb = cb;
+			cb.onReady(`https://reconnect-${idx}.lhr.life`);
+			return { close() {} };
+		};
+
+		await warmPhoneUploadTunnel({ tunnelSpawner: spawner, reconnectDelayMs: 25 });
+		const session = await createPhoneUploadSession({
+			host: "127.0.0.1",
+			enableTunnel: true,
+			reconnectDelayMs: 25,
+		});
+		assert.equal(session.tunnelStatus, "ready");
+		assert.equal(session.tunnelUrl, "https://reconnect-1.lhr.life");
+
+		// Simulate tunnel dropping unexpectedly while session is active -> auto-reconnects
+		latestCb!.onError("Cross-network tunnel disconnected");
+		const midPoll = pollPhoneUploadSession(session.sessionId, 0);
+		assert.equal(midPoll.tunnelStatus, "starting");
+
+		await new Promise((resolve) => setTimeout(resolve, 90));
+		assert.equal(spawnCount, 2);
+		const recovered = pollPhoneUploadSession(session.sessionId, 0);
+		assert.equal(recovered.tunnelStatus, "ready");
+		assert.equal(recovered.tunnelUrl, "https://reconnect-2.lhr.life");
+
+		await closePhoneUploadSession(session.sessionId);
+		await stopPhoneUploadTunnel();
+	});
+
+	it("reuses active Named Tunnel provider without spawning Quick Tunnel or hitting 429", async () => {
+		registerNamedTunnelProvider(() => ({ url: "https://study.example.com" }));
+		try {
+			const session = await createPhoneUploadSession({
+				host: "127.0.0.1",
+				enableTunnel: true,
+			});
+			assert.equal(session.tunnelStatus, "ready");
+			assert.equal(session.tunnelUrl, "https://study.example.com");
+			const polled = pollPhoneUploadSession(session.sessionId, 0);
+			assert.equal(polled.tunnelStatus, "ready");
+			assert.equal(polled.tunnelUrl, "https://study.example.com");
+			await closePhoneUploadSession(session.sessionId);
+		} finally {
+			registerNamedTunnelProvider(null);
+		}
 	});
 });
 
