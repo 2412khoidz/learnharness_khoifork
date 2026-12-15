@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { Chat } from "@/components/chat";
 import { OralExamHistory } from "@/components/oral-exam";
 import { slotsConfigured, stripToolResultImages } from "@/src/core";
-import { compactionInFlight, getChat, isTurnRunning, readSettingsRecord, turnFailure } from "@/src/server";
+import { compactionInFlight, getChat, isTurnRunning, readSettingsRecord, seedSessionNoteFromLegacyChat, turnFailure } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +17,7 @@ export default async function ChatPage({
 	const chat = getChat(id);
 	if (!chat) notFound();
 	if (chat.oralExam) return <OralExamHistory record={chat.oralExam} title={chat.title} />;
+	seedSessionNoteFromLegacyChat(chat);
 	// The persistent setup CTA's seed (BYOK, owner 2026-09-22): slotsConfigured
 	// over the settings record, server-read — the same gate home/new read. The
 	// server's 503 stays the truth; this only decides whether the pill rides.
@@ -27,7 +28,6 @@ export default async function ChatPage({
 			chatId={chat.id}
 			title={chat.title}
 			kind={chat.kind ?? "teach"}
-			initialNotes={chat.notes}
 			// Wave D: the record IS native agent history — the client view is
 				// derived app-side (core/view.ts projectView; GET serves the same
 				// native messages).

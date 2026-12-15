@@ -904,16 +904,27 @@ export class GraphCanvasRenderer {
 		this.markDirty();
 	}
 
-	/** Live-sim physics controls: rebuilds the sim when tuning actually changed
-	 *  and only reheats when requested (`reheat`, default true for user tweaks) so
-	 *  mount-time settings loads never disrupt rested node positions. */
-	setPhysicsTuning(input: Partial<PhysicsTuning>, options?: { reheat?: boolean }): void {
+	/** Live-sim physics controls: rebuilds the sim from the CURRENT
+	 *  node positions (same node objects — x/y and any drag pin fx/fy
+	 *  survive; velocities restart clean, which reads as "re-relax with
+	 *  the new feel"). A mid-settle change re-anneals, which is the
+	 *  honest response to new physics. An unchanged tuning is a no-op,
+	 *  and `reheat: false` (the saved tuning applied on load) only
+	 *  rebuilds: re-annealing then would move and re-save the layout on
+	 *  every visit. */
+	setPhysicsTuning(input: Partial<PhysicsTuning>, optionsOrReheat: boolean | { reheat?: boolean } = true): void {
 		const next = sanitizePhysicsTuning(input);
-		const changed = !physicsTuningEqual(this.physicsTuning, next);
+		const cur = this.physicsTuning;
+		const unchanged = (Object.keys(next) as (keyof PhysicsTuning)[]).every((k) => next[k] === cur[k]);
 		this.physicsTuning = next;
-		if (!changed && this.sim) return;
+		if (unchanged && this.sim) return;
 		this.buildSim();
-		if (changed && (options?.reheat ?? true) && this.sim) {
+		// Reheat: a tuning change re-anneals the layout from its current
+		// state, so mode toggles (off/vertical/radial) visibly RE-FORM the
+		// graph instead of waiting for the next drag. Mid-drag is safe —
+		// buildSim preserved the pinned node's fx/fy.
+		const reheat = typeof optionsOrReheat === "boolean" ? optionsOrReheat : (optionsOrReheat?.reheat ?? true);
+		if (this.sim && reheat) {
 			this.sim.alpha(1);
 			this.simActive = true;
 		}

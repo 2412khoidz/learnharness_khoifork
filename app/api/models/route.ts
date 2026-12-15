@@ -1,12 +1,12 @@
 import {
 	addCustomProviderModel,
-	modelCatalog,
+	modelCatalogHttp,
 	refreshConnectionCatalog,
 	refreshModelCatalog,
 	removeCustomProviderModel,
 	setProviderPaused,
 } from "@/src/server";
-import type { ModelCatalogRefreshResponse } from "@/src/core";
+import type { ModelCatalogHttpRefreshResponse } from "@/src/core";
 
 const headers = { "Cache-Control": "no-store" };
 
@@ -17,18 +17,20 @@ const headers = { "Cache-Control": "no-store" };
  * metadata; the existing connection catalogs still refresh independently.
  */
 export async function GET() {
-	await refreshConnectionCatalog();
-	return Response.json(modelCatalog(), { headers });
+	// This response already refreshes its catalog readers. Still publish connection
+	// status/authority changes, but don't invalidate the read that requested them.
+	await refreshConnectionCatalog(undefined, { notifyCatalogReaders: false });
+	return Response.json(modelCatalogHttp(), { headers });
 }
 
-export async function POST(request: Request) {
-	const raw = await request.text();
+export async function POST(request?: Request) {
+	const raw = request ? await request.text() : "";
 	if (!raw.trim()) {
 		// Only this explicit refresh action may contact pi.dev. The API Proxy guards it.
 		let outcome;
 		try { outcome = await refreshModelCatalog(); }
 		catch { return Response.json({ error: "Model catalog refresh failed" }, { status: 502, headers }); }
-		return Response.json({ outcome, catalog: modelCatalog() } satisfies ModelCatalogRefreshResponse, { headers });
+		return Response.json({ outcome, catalog: modelCatalogHttp() } satisfies ModelCatalogHttpRefreshResponse, { headers });
 	}
 	let body: Record<string, unknown>;
 	try {
@@ -41,7 +43,7 @@ export async function POST(request: Request) {
 		let outcome;
 		try { outcome = await refreshModelCatalog(); }
 		catch { return Response.json({ error: "Model catalog refresh failed" }, { status: 502, headers }); }
-		return Response.json({ outcome, catalog: modelCatalog() } satisfies ModelCatalogRefreshResponse, { headers });
+		return Response.json({ outcome, catalog: modelCatalogHttp() } satisfies ModelCatalogHttpRefreshResponse, { headers });
 	}
 	const provider = typeof body.provider === "string" ? body.provider.trim() : "";
 	if (!provider) {
@@ -64,7 +66,7 @@ export async function POST(request: Request) {
 			contextWindow,
 		});
 		await refreshConnectionCatalog(provider);
-		return Response.json(modelCatalog(), { headers: { "Cache-Control": "no-store" } });
+		return Response.json(modelCatalogHttp(), { headers: { "Cache-Control": "no-store" } });
 	}
 
 	if (action === "remove-custom-model") {
@@ -73,7 +75,7 @@ export async function POST(request: Request) {
 			return Response.json({ error: "model id is required" }, { status: 400 });
 		}
 		removeCustomProviderModel(provider, id);
-		return Response.json(modelCatalog(), { headers: { "Cache-Control": "no-store" } });
+		return Response.json(modelCatalogHttp(), { headers: { "Cache-Control": "no-store" } });
 	}
 
 	if (action === "toggle-pause-provider") {
@@ -81,7 +83,7 @@ export async function POST(request: Request) {
 			return Response.json({ error: "paused boolean is required" }, { status: 400 });
 		}
 		setProviderPaused(provider, body.paused);
-		return Response.json(modelCatalog(), { headers: { "Cache-Control": "no-store" } });
+		return Response.json(modelCatalogHttp(), { headers: { "Cache-Control": "no-store" } });
 	}
 
 	return Response.json({ error: `Unsupported action: ${action}` }, { status: 400 });

@@ -51,6 +51,7 @@ const ALLOWED_DIR_FILE_PATTERNS: ReadonlyArray<RegExp> = [
 	/^graph\/[A-Za-z0-9_.-]+\.(json|jsonl)$/,
 	/^chats\/[A-Za-z0-9_.-]+\.json$/,
 	/^core-plugin-data\/flashcards\/sources\/[A-Za-z0-9_.-]+\.md$/,
+	/^core-plugin-data\/session-notes\/[A-Za-z0-9_-]+\.md$/,
 	/^coach-attachments\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
 ];
 
@@ -178,6 +179,7 @@ export function exportLearningBackup(dataDir = PATHS.data): KronoHarnessBackupBu
 	collectAllowedDirFiles(dataDir, "graph", files);
 	collectAllowedDirFiles(dataDir, "chats", files);
 	collectAllowedDirFiles(dataDir, "core-plugin-data/flashcards/sources", files);
+	collectAllowedDirFiles(dataDir, "core-plugin-data/session-notes", files);
 	collectAllowedDirFiles(dataDir, "coach-attachments", files);
 
 	return {

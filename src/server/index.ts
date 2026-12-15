@@ -7,6 +7,7 @@
 export * from "./chat-handler.ts";
 export * from "./events-stream.ts";
 export * from "./chats.ts";
+export { projectNativePoseMessages } from "./antigravity-pose.ts";
 export * from "./graph.ts";
 export * from "./graph-fsrs.ts";
 export * from "./exam-prep.ts";
@@ -22,6 +23,7 @@ export { runCapacityExperiments } from "./planner-capacity-experiments.ts";
 export { readMistakes, writeMistakes, updateMistakes } from "../store/mistakes.ts";
 export { AnalysisUnavailable } from "./mistake-analysis.ts";
 export * from "./backup.ts";
+export * from "./session-notes-bridge.ts";
 export * from "./epub-import.ts";
 export * from "./phone-companion.ts";
 export * from "./source-organization.ts";
@@ -40,6 +42,7 @@ export { readRenderSettings, writeRenderSettings } from "../store/render-setting
 // seam they touch (the raw record, not the chat-section convenience view).
 export {
 	readSettings as readSettingsRecord,
+	readSettingsSnapshot,
 	writeSettings as writeSettingsRecord,
 	settingsStore,
 } from "../store/settings.ts";
@@ -60,6 +63,9 @@ export * from "./keys.ts";
 export * from "./search.ts";
 export { authStore, AuthStorageError } from "../store/auth.ts";
 export * from "./settings-body.ts";
+export { batchTranscriptionPost } from "./batch-stt.ts";
+export { customSttKeyGet, customSttKeyMutation, clearCustomSttKey } from "./custom-stt-key.ts";
+export { localSttStatusResponse, localSttDownloadResponse, localSttRemoveResponse, transcribeParakeet } from "./local-stt/http.ts";
 export { fileAccessConfigurationError } from "./file-access.ts";
 export * from "./turn-liveness.ts";
 export * from "./turn-runs.ts";
@@ -79,6 +85,7 @@ export { createPluginDocumentRoute } from "./plugin-transport.ts";
 export { pluginProblemAvailabilityOf, type ProblemTypeResolver } from "./plugin-problems.ts";
 export { pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, preparePluginQuestionDismissal, type QuestionTypeResolver } from "./plugin-questions.ts";
 export { claudeCodeInstallationResponse } from "./claude-code.ts";
+export { antigravityInstallationResponse } from "./antigravity.ts";
 // The custom endpoint module (registers into piModels() + probes for models).
 // No import side effects; the boot sync lives in stores.ts.
 export * from "./custom-provider.ts";

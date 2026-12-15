@@ -20,7 +20,15 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-	const body = (await req.json().catch(() => null) ?? {}) as { title?: unknown; kind?: unknown; graphContext?: unknown; oralExamTopic?: unknown; oralExamSourceChatId?: unknown };
+	const parsed = (await req.json().catch(() => null)) as {
+		title?: unknown;
+		kind?: unknown;
+		graphContext?: unknown;
+		oralExamTopic?: unknown;
+		oralExamSourceChatId?: unknown;
+	} | null;
+	if (parsed === null) return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+	const body = parsed;
 	if (body.oralExamTopic !== undefined) {
 		const topic = typeof body.oralExamTopic === "string" ? body.oralExamTopic.trim() : "";
 		if (!topic || topic.length > ORAL_EXAM_MAX_TOPIC) {

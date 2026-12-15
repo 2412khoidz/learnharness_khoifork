@@ -37,7 +37,6 @@ const SESSION_TTL_MS = 60 * 60 * 1000;
 const TUNNEL_IDLE_TTL_MS = 60 * 60 * 1000;
 const STANDBY_HEALTH_RECHECK_MS = 10_000;
 const STANDBY_LHR_RECHECK_MS = 4_000;
-const STANDBY_MAX_RECONNECT_ATTEMPTS = 6;
 const CF_RATE_LIMIT_COOLDOWN_MS = 3 * 60 * 1000;
 const SSH_TUNNEL_STARTUP_TIMEOUT_MS = 20_000;
 const CF_TUNNEL_STARTUP_TIMEOUT_MS = 28_000;
@@ -278,10 +277,11 @@ function startCloudflareTunnel(
 	};
 
 	const handleOutput = (chunk: Buffer | string) => {
-		if (closed || settled) return;
+		if (closed) return;
 		const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
 		const diagnostic = extractCloudflareDiagnostic(text);
 		if (diagnostic) lastErrorDetail = diagnostic;
+		if (settled) return;
 		if (!tunnelUrl) {
 			const match = CF_URL_RE.exec(text);
 			if (match) tunnelUrl = match[0];
@@ -304,7 +304,11 @@ function startCloudflareTunnel(
 		if (!settled) {
 			failStartup("Cloudflare tunnel exited unexpectedly");
 		} else {
-			callbacks.onError("Cross-network tunnel disconnected");
+			callbacks.onError(
+				lastErrorDetail
+					? `Cross-network tunnel disconnected (${lastErrorDetail})`
+					: "Cross-network tunnel disconnected",
+			);
 		}
 	});
 
@@ -885,8 +889,7 @@ async function ensureStandbyTunnel(options?: {
 				const canReconnect =
 					options?.autoReconnect !== false &&
 					standby.everReady &&
-					Boolean(active && !active.closed && active.usesStandbyTunnel) &&
-					standby.reconnectAttempts < STANDBY_MAX_RECONNECT_ATTEMPTS;
+					Boolean(active && !active.closed && active.usesStandbyTunnel);
 				if (canReconnect) {
 					standby.reconnectAttempts += 1;
 					standby.status = "starting";
@@ -895,7 +898,7 @@ async function ensureStandbyTunnel(options?: {
 					syncStandbyToActiveSession(standby);
 					const delay =
 						standby.reconnectDelayMs ??
-						Math.min(20_000, 2_000 * 2 ** Math.min(3, standby.reconnectAttempts - 1));
+						Math.min(30_000, 2_000 * 2 ** Math.min(4, standby.reconnectAttempts - 1));
 					standby.reconnectTimer = setTimeout(() => {
 						standby.reconnectTimer = null;
 						const currentActive = getActiveSession();
@@ -948,6 +951,7 @@ export async function warmPhoneUploadTunnel(options?: {
 	interfaces?: NodeJS.Dict<os.NetworkInterfaceInfo[]>;
 	healthCheck?: (url: string, pingPath: string) => Promise<boolean>;
 	reconnectDelayMs?: number;
+	autoReconnect?: boolean;
 }): Promise<void> {
 	try {
 		await ensureStandbyTunnel({
@@ -956,6 +960,7 @@ export async function warmPhoneUploadTunnel(options?: {
 			lanSignature: options?.interfaces ? formatLanSignature(rankLanAddresses(options.interfaces)) : undefined,
 			healthCheck: options?.healthCheck,
 			reconnectDelayMs: options?.reconnectDelayMs,
+			autoReconnect: options?.autoReconnect,
 		});
 	} catch {
 		// Pre-warm errors are surfaced lazily when opening the upload dialog.
@@ -1706,9 +1711,22 @@ export function pollPhoneUploadSession(sessionId: string, since = 0): PhoneUploa
 		}
 	} else if (session.usesStandbyTunnel) {
 		const standby = getStandbyTunnel();
-		session.tunnelStatus = standby.status;
-		session.tunnelUrl = standby.url;
-		session.tunnelError = standby.error;
+		if (standby.everReady && standby.status === "error" && !standby.reconnectTimer) {
+			void ensureStandbyTunnel({
+				forceRestart: true,
+				tunnelSpawner: standby.spawner ?? undefined,
+				lanSignature: standby.lanSignature ?? undefined,
+				reconnectDelayMs: standby.reconnectDelayMs,
+				preserveReconnectCount: true,
+			});
+			session.tunnelStatus = "starting";
+			session.tunnelUrl = null;
+			session.tunnelError = standby.error;
+		} else {
+			session.tunnelStatus = standby.status;
+			session.tunnelUrl = standby.url;
+			session.tunnelError = standby.error;
+		}
 	}
 	const start = Number.isFinite(since) && since > 0 ? Math.min(Math.floor(since), session.uploads.length) : 0;
 	const uploads = session.uploads.slice(start);

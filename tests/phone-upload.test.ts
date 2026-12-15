@@ -14,14 +14,19 @@ import {
 } from "../src/core/index.ts";
 import {
 	AttachmentError,
+	appendMobileCompanionSessionNoteOrReply,
 	closePhoneUploadSession,
 	createPhoneUploadSession,
+	exportLearningBackup,
 	extractLatestLhrUrl,
+	getMobileCompanionSessionDetail,
+	importLearningBackup,
 	pollPhoneUploadSession,
 	rankLanAddresses,
 	registerNamedTunnelProvider,
 	saveAttachmentFile,
 	saveAttachmentImage,
+	seedSessionNoteFromLegacyChat,
 	stopPhoneUploadTunnel,
 	warmPhoneUploadTunnel,
 	type PhoneTunnelSpawner,
@@ -848,5 +853,131 @@ describe("mobile companion Markdown tables and flashcard rating safeguards", () 
 		assert.equal(persisted.reviews[0]?.source, "mobile-companion");
 		assert.equal(persisted.reviews[0]?.propositionId, "prop_due");
 		assert.equal(persisted.reviews[0]?.rating, 3);
+	});
+
+	it("keeps auto-reconnecting standby tunnel past 6 drops while active session is open", async () => {
+		await stopPhoneUploadTunnel();
+		let spawnCount = 0;
+		let latestCb: Parameters<PhoneTunnelSpawner>[1] | null = null;
+		const spawner: PhoneTunnelSpawner = (_port, cb) => {
+			const idx = ++spawnCount;
+			latestCb = cb;
+			cb.onReady(`https://longrun-${idx}.trycloudflare.com`);
+			return { close() {} };
+		};
+
+		await warmPhoneUploadTunnel({ tunnelSpawner: spawner, reconnectDelayMs: 10 });
+		const session = await createPhoneUploadSession({
+			host: "127.0.0.1",
+			enableTunnel: true,
+			reconnectDelayMs: 10,
+		});
+		assert.equal(session.tunnelStatus, "ready");
+
+		for (let drop = 1; drop <= 7; drop++) {
+			latestCb!.onError("Cross-network tunnel disconnected");
+			await new Promise((resolve) => setTimeout(resolve, 35));
+		}
+
+		assert.equal(spawnCount, 8);
+		const recovered = pollPhoneUploadSession(session.sessionId, 0);
+		assert.equal(recovered.tunnelStatus, "ready");
+		assert.equal(recovered.tunnelUrl, "https://longrun-8.trycloudflare.com");
+
+		await closePhoneUploadSession(session.sessionId);
+		await stopPhoneUploadTunnel();
+	});
+
+	it("self-heals standby tunnel from error state during pollPhoneUploadSession", async () => {
+		await stopPhoneUploadTunnel();
+		let spawnCount = 0;
+		let latestCb: Parameters<PhoneTunnelSpawner>[1] | null = null;
+		const spawner: PhoneTunnelSpawner = (_port, cb) => {
+			const idx = ++spawnCount;
+			latestCb = cb;
+			cb.onReady(`https://pollheal-${idx}.trycloudflare.com`);
+			return { close() {} };
+		};
+
+		await warmPhoneUploadTunnel({ tunnelSpawner: spawner, reconnectDelayMs: 10, autoReconnect: false });
+		const session = await createPhoneUploadSession({
+			host: "127.0.0.1",
+			enableTunnel: true,
+			reconnectDelayMs: 10,
+		});
+		assert.equal(session.tunnelStatus, "ready");
+
+		latestCb!.onError("Cross-network tunnel disconnected");
+		const firstPoll = pollPhoneUploadSession(session.sessionId, 0);
+		assert.equal(firstPoll.tunnelStatus, "starting");
+
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		assert.equal(spawnCount, 2);
+		const recovered = pollPhoneUploadSession(session.sessionId, 0);
+		assert.equal(recovered.tunnelStatus, "ready");
+		assert.equal(recovered.tunnelUrl, "https://pollheal-2.trycloudflare.com");
+
+		await closePhoneUploadSession(session.sessionId);
+		await stopPhoneUploadTunnel();
+	});
+
+	it("bridges legacy chat notes, session-notes markdown files, Mobile Companion, and backup", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-notes-bridge-"));
+		const chatsDir = path.join(tmpDir, "chats");
+		const notesDir = path.join(tmpDir, "core-plugin-data", "session-notes");
+		fs.mkdirSync(chatsDir, { recursive: true });
+		const chatId = "chat_notes_bridge_1";
+		const chatPath = path.join(chatsDir, `${chatId}.json`);
+		fs.writeFileSync(
+			chatPath,
+			JSON.stringify({
+				id: chatId,
+				title: "Linear Algebra",
+				kind: "teach",
+				notes: "Legacy note line",
+				messages: [],
+				createdAt: Date.now(),
+				updatedAt: Date.now(),
+			}),
+			"utf8",
+		);
+
+		try {
+			seedSessionNoteFromLegacyChat({ id: chatId, kind: "teach", notes: "Legacy note line" }, { chatsDir });
+			const mdPath = path.join(notesDir, `${chatId}.md`);
+			assert.equal(fs.readFileSync(mdPath, "utf8"), "Legacy note line");
+
+			// Desktop Session Notes update takes precedence when read from Mobile Companion
+			fs.writeFileSync(mdPath, "Updated on desktop", "utf8");
+			const detail = getMobileCompanionSessionDetail(chatId, { chatsDir });
+			assert.equal(detail.notes, "Updated on desktop");
+
+			// Mobile Companion update syncs both .md and chat.notes
+			const writeRes = await appendMobileCompanionSessionNoteOrReply(
+				{ chatId, note: "Edited from mobile" },
+				{ chatsDir },
+			);
+			assert.equal(writeRes.session.notes, "Edited from mobile");
+			assert.equal(fs.readFileSync(mdPath, "utf8"), "Edited from mobile");
+			const updatedRecord = JSON.parse(fs.readFileSync(chatPath, "utf8")) as { notes?: string };
+			assert.equal(updatedRecord.notes, "Edited from mobile");
+
+			// Backup & restore preserve core-plugin-data/session-notes/*.md
+			const bundle = exportLearningBackup(tmpDir);
+			assert.equal(bundle.files[`core-plugin-data/session-notes/${chatId}.md`], "Edited from mobile");
+
+			const restoreDir = fs.mkdtempSync(path.join(os.tmpdir(), "lh-notes-restore-"));
+			try {
+				importLearningBackup(bundle, restoreDir);
+				assert.equal(
+					fs.readFileSync(path.join(restoreDir, "core-plugin-data", "session-notes", `${chatId}.md`), "utf8"),
+					"Edited from mobile",
+				);
+			} finally {
+				fs.rmSync(restoreDir, { recursive: true, force: true });
+			}
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
 	});
 });

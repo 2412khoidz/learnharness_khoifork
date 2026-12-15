@@ -628,6 +628,7 @@ export function GraphSection({
 			>
 				<ThinSelect
 					value={resolved.extractionLanguage}
+					options={EXTRACTION_LANGUAGES}
 					ariaLabel="extraction language"
 					testid="select-extraction-language"
 					onChange={(v) => {
@@ -637,13 +638,7 @@ export function GraphSection({
 							extractionLanguage: v === "auto" ? undefined : v,
 						});
 					}}
-				>
-					{EXTRACTION_LANGUAGES.map((lang) => (
-						<option key={lang.value} value={lang.value}>
-							{lang.label}
-						</option>
-					))}
-				</ThinSelect>
+				/>
 			</SettingsRow>
 		</>
 	);

@@ -31,6 +31,7 @@ import {
 	type QuizOption,
 } from "../core/question-core.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
+import { readBridgedSessionNote, writeBridgedSessionNote } from "./session-notes-bridge.ts";
 import { readExamPrepStatus, writeExamPrepConfig } from "./exam-prep.ts";
 import { checkInPlannerHabit, evaluateDailyJournalServer, patchPlannerConfig, readPlannerSnapshot } from "./planner.ts";
 import {
@@ -151,6 +152,7 @@ export interface MobileCompanionOptions {
 	examPrepFile?: string;
 	plannerFile?: string;
 	chatsDir?: string;
+	sessionNotesDir?: string;
 	attachmentsDir?: string;
 	graphStore?: GraphStore;
 	now?: number;
@@ -1070,7 +1072,10 @@ function buildSessionDetail(
 		title: record.title || "Untitled session",
 		mode: record.kind === "practice" ? "practice" : "teach",
 		...(record.oralExam ? { oralExam: true } : {}),
-		notes: typeof record.notes === "string" ? record.notes : "",
+		notes: readBridgedSessionNote(record.id || chatId, record.notes, {
+			sessionNotesDir: opts.sessionNotesDir,
+			chatsDir: opts.chatsDir,
+		}),
 		busy,
 		pendingQuestionPrompt,
 		pendingQuestion,
@@ -1145,6 +1150,10 @@ export async function appendMobileCompanionSessionNoteOrReply(
 		if (input.note.length > 0) record.notes = input.note;
 		else delete record.notes;
 		modifiedRecord = true;
+		writeBridgedSessionNote(record.id || chatId, input.note, {
+			sessionNotesDir: opts.sessionNotesDir,
+			chatsDir: opts.chatsDir,
+		});
 	}
 
 	const replyRaw = typeof input.replyText === "string" ? input.replyText.trim() : "";
