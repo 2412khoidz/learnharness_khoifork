@@ -290,7 +290,7 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 						<span
 							aria-label="Web Share active"
 							className={`size-1.5 shrink-0 rounded-full ${
-								info.tunnelStatus === "reconnecting" ? "bg-amber-500 animate-pulse" : "bg-emerald-500"
+								info.tunnelStatus === "reconnecting" ? "bg-warning animate-pulse" : "bg-emerald-500"
 							}`}
 						/>
 					)}
@@ -528,7 +528,7 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 												: "Opening secure HTTPS link…"}
 									</span>
 									{info?.tunnelError && (
-										<span className="max-w-full truncate text-[11px] text-amber-600 dark:text-amber-400">
+										<span className="max-w-full truncate text-[11px] text-warning">
 											{info.tunnelError}
 										</span>
 									)}
