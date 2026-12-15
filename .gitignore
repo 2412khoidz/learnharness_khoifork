@@ -16,6 +16,7 @@ real-data-extraction/
 dist/
 # Generated offline authoring-skill download (dev/build preparation).
 /public/plugin-authoring/
+/public/phone-voice.js
 
 # Generated app-owned plugin packages and transactional staging.
 /core-plugins/

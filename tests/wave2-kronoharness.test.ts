@@ -126,7 +126,7 @@ describe("Wave 2: FSRS-Aware Session Briefing & Foundation Names", () => {
 describe("Wave 2: KronoHarness Mobile Companion & FSRS-6 HTTP Endpoints", () => {
 	it("loads due flashcards & recent sessions, grades cards on disk, switches exam prep mode, and serves companion routes", async () => {
 		const DAY = 86_400_000;
-		const now = Date.UTC(2026, 10, 15, 12, 0, 0);
+		const now = Date.now();
 		const dir = await makeTempDir("lh-companion-");
 		const fcFile = path.join(dir, "flashcards.json");
 		const examFile = path.join(dir, "exam-prep.json");
@@ -145,7 +145,7 @@ describe("Wave 2: KronoHarness Mobile Companion & FSRS-6 HTTP Endpoints", () => 
 					name: "Bayes Theorem",
 					statement: "P(A|B) = P(B|A)P(A)/P(B)",
 					cues: [{ id: "cue_1", question: "Formula for P(A|B)?", answer: "P(B|A)P(A)/P(B)", deleted: false, latestRating: null }],
-					schedule: { state: 2, stability: 5, difficulty: 4.5, reps: 2, lapses: 0, elapsed_days: 3, scheduled_days: 5, learning_steps: 0, last_review: now - 7 * DAY, due: now - 1 * DAY, dueDay: "2026-11-14" },
+					schedule: { state: 2, stability: 5, difficulty: 4.5, reps: 2, lapses: 0, elapsed_days: 3, scheduled_days: 5, learning_steps: 0, last_review: now - 7 * DAY, due: now - 1 * DAY, dueDay: new Date(now - 1 * DAY).toISOString().slice(0, 10) },
 					firstReviewedAt: now - 10 * DAY,
 					learningCueId: null,
 					version: 1,
@@ -171,7 +171,7 @@ describe("Wave 2: KronoHarness Mobile Companion & FSRS-6 HTTP Endpoints", () => 
 				id: "chat_recent",
 				title: "Probability Review",
 				kind: "practice",
-				updatedAt: "2026-11-15T09:00:00.000Z",
+				updatedAt: new Date(now - 3 * 60 * 60 * 1000).toISOString(),
 				messages: [
 					{ id: "m1", role: "user", content: [{ type: "text", text: "Quiz me" }], timestamp: now - 1000 },
 					{ id: "m2", role: "assistant", content: [{ type: "text", text: "Derive Bayes rule from conditional probability." }], timestamp: now },

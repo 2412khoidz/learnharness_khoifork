@@ -36,6 +36,11 @@ import { AnsweredCard } from "@/components/answered-card";
 import { MalformedQuestion } from "@/components/malformed-question";
 import { SubagentSteerCard } from "@/components/artifacts/steer-card";
 import { ChatSessionComposer } from "@/components/composer";
+import { VoiceLessonControls } from "@/components/voice-lesson-controls";
+import type { LessonFrame, SpokenTurn } from "@/components/voice-lesson-session";
+import { voiceLessonContext, voiceLessonFrame, voiceLessonInput, type VoiceLessonMode } from "@/src/core";
+import { oralQuestionReferences } from "@/components/oral-question-context";
+import { isOralMicrophoneReserved } from "@/components/dictation-state";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { dockStateKey } from "@/components/dock-state-key";
@@ -68,6 +73,7 @@ import {
 	type LhMessage,
 	type MistakeRecord,
 	type ModelSlotName,
+	type OralQuestionSource,
 } from "@/src/core";
 import { PlanBlock, PlanPopup, latestTree } from "@/components/plan-block";
 import { PlanMarginalia, planExists } from "@/components/plan-window";
@@ -587,6 +593,7 @@ export function Chat({
 		if ((pluginOwnsDock || pluginProblemIdentity) && status !== "submitted" && status !== "streaming") void reconcile();
 	});
 	const pending = findPendingToolCall(messages, pendingQuestionOf(nativeMessages));
+	const [voiceLessonActive, setVoiceLessonActive] = useState(false);
 	const malformedQuestions = malformedQuestionsOf(nativeMessages);
 	// The abort handler reads the pending question from a ref (the window
 	// listener is mount-scoped; the value it needs is render-scoped).
@@ -748,9 +755,11 @@ export function Chat({
 		const target = builtinTarget(question), original = pending;
 		if (!target || !original || busyRef.current || compacting) return;
 		let recallEvidence: Pick<AnswerRequest, "recallTiming" | "recallHelp"> = {};
+		let oralEvidence: Pick<AnswerRequest, "text" | "oralExam"> = {};
 		void runSubmission(target, () => {
 			const raw = capture();
 			recallEvidence = { recallTiming: raw.recallTiming, recallHelp: raw.recallHelp };
+			if (raw.oralExam) oralEvidence = { text: raw.text, oralExam: raw.oralExam };
 			saveQuestionDraft(original.key, { readingThinking: readingThinkingRef.current });
 			return { type: "answer", answer: {
 				...(raw.dontKnow !== undefined ? { dontKnow: raw.dontKnow } : {}), ...(raw.values !== undefined ? { values: raw.values } : {}),
@@ -763,13 +772,45 @@ export function Chat({
 		}, async (prepared, attempt) => {
 			if (prepared.type !== "answer") return false;
 			const raw = validatePluginBuiltinSubmissionAnswer(question, prepared.answer);
-			const answer = buildAnswer(question, { ...raw, ...recallEvidence, ...(prepared.thinking.text ? { thinking: prepared.thinking.text } : {}), ...(requiresReveal && prepared.readingThinking.text ? { readingThinking: prepared.readingThinking.text } : {}) }, original.tool);
+			const answer = buildAnswer(question, { ...raw, ...recallEvidence, ...oralEvidence, ...(prepared.thinking.text ? { thinking: prepared.thinking.text } : {}), ...(requiresReveal && prepared.readingThinking.text ? { readingThinking: prepared.readingThinking.text } : {}) }, original.tool);
 			const images = submissionImages(prepared, target.channels);
 			// Save newer native edits without changing the prepared payload.
 			capture(); saveQuestionDraft(original.key, { readingThinking: readingThinkingRef.current });
 			attempt.deliver();
 			return send({ type: "answer", toolCallId: original.toolCallId, occurrence: target.question.occurrence, answer: { ...answer, ...(images ? { images } : {}) } }, attempt.accepted, original.key, attempt.refused);
 		});
+	};
+	const voiceMessages = useRef(canonicalMessages);
+	voiceMessages.current = canonicalMessages;
+	const voiceFrame = (history = voiceMessages.current): LessonFrame => {
+		const frame = voiceLessonFrame(history);
+		return { ...frame, context: voiceLessonContext(history, frame.question) };
+	};
+	const submitVoiceLesson = async (mode: VoiceLessonMode, turn: SpokenTurn, current: LessonFrame, signal: AbortSignal) => {
+		const history = voiceMessages.current;
+		if (busyRef.current || (history.at(-1)?.id ?? null) !== current.tailId) {
+			throw new Error("Phiên học vừa thay đổi. Hãy bắt đầu lại từ lượt hiện tại.");
+		}
+		if (mode === "gemini") {
+			const response = await fetch(`/api/chats/${encodeURIComponent(chatId)}/voice-lesson`, {
+				method: "POST", headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ turnId: crypto.randomUUID(), tailId: current.tailId, learner: turn.learner, tutor: turn.tutor }),
+				signal,
+			});
+			if (!response.ok) {
+				const result = await response.json().catch(() => null) as { error?: string } | null;
+				throw new Error(result?.error ?? "Không lưu được lượt học Gemini.");
+			}
+		} else {
+			const input = voiceLessonInput(history, turn.learner);
+			const reading = readingThinkingRef.current.trim();
+			if (input.type === "answer" && reading) input.answer = { ...input.answer, readingThinking: reading };
+			const accepted = await send(input, undefined, input.type === "answer" ? pendingQuestionOf(history)?.key : undefined);
+			if (!accepted) throw new Error("Phiên chưa nhận được lời bạn nói. Kiểm tra model rồi thử lại.");
+		}
+		signal.throwIfAborted();
+		const record = await readRecord({ adoption: "append", isCurrent: () => !signal.aborted });
+		return voiceFrame(record?.messages);
 	};
 	const thinkingTarget = (): Extract<PluginSubmissionTarget, { type: "thinking" }> | undefined => {
 		const occurrence = activeProblemOccurrenceOf(nativeMessages);
@@ -1815,6 +1856,18 @@ export function Chat({
 					{/* The plan chip (owner, plan-placement round): session-level
 					    structure beside the phase chip — access to the full-DAG popup
 					    at every width; the marginalia is the wide-screen glance view. */}
+					<VoiceLessonControls
+						key={chatId}
+						disabled={busy || compacting}
+						frame={() => voiceFrame()}
+						submit={submitVoiceLesson}
+						onActiveChange={setVoiceLessonActive}
+					/>
+					<Hint label="Ôn vấn đáp dựa trên phiên này" side="bottom">
+						<Button type="button" variant="ghost" size="xs" className="lh-no-drag shrink-0" onClick={() => router.push(`/oral-exam?source=${encodeURIComponent(chatId)}`)}>
+							Ôn vấn đáp
+						</Button>
+					</Hint>
 					{nativeMessages.some((m) => m.role === "user") && (
 						<Hint label="Rewind & edit last message" side="bottom">
 							<button
@@ -2297,7 +2350,7 @@ export function Chat({
 						)
 					}
 					composer={
-						<ChatSessionComposer
+						voiceLessonActive ? null : <ChatSessionComposer
 							// Stop aborts ANY in-flight turn (stream-reattach wave): the
 							// square renders while a reattached/wake turn runs too — the
 							// abort channel kills it server-side; stop() alone would
@@ -2340,6 +2393,10 @@ export function Chat({
 						// raw side updates with this main answer.
 						send();
 					}}
+					voiceLessonActive={voiceLessonActive}
+					oralExamSource={!voiceLessonActive && pending && !busy && reconciliation === "ready"
+						? (question, details) => oralQuestionReferences(canonicalMessages, pending, question, details)
+						: undefined}
 				/>
 				</Conversation>
 				{copiedLatexToast && (
@@ -2617,6 +2674,8 @@ export function DockOverlay({
 	pricing,
 	composer,
 	onSubmitAnswer,
+	oralExamSource,
+	voiceLessonActive,
 	chatId,
 	onModelChange,
 	onReserve,
@@ -2679,6 +2738,8 @@ export function DockOverlay({
 	pricing?: SessionPricing;
 	composer: React.ReactNode;
 	onSubmitAnswer: (output: QuestionAnswerData) => void;
+	oralExamSource?: (question: string, details?: string) => OralQuestionSource;
+	voiceLessonActive?: boolean;
 	/** The model control's pass-through (the stats bar hosts it). */
 	chatId: string;
 	onModelChange: (model: string | undefined) => void;
@@ -3053,7 +3114,7 @@ export function DockOverlay({
 				// folded on stick-to-bottom's catch-up transients; a real fold
 				// needs the distance AND stick-to-bottom agreeing the learner
 				// left the bottom.
-				if (d > COLLAPSE_DIST && !expandIntentRef.current && !atBottomRef.current) setExpanded(false);
+				if (d > COLLAPSE_DIST && !expandIntentRef.current && !atBottomRef.current && !isOralMicrophoneReserved()) setExpanded(false);
 			} else if (d < EXPAND_DIST) {
 				// Teach checks stay collapsed until the learner opens them (W5): the
 				// at-bottom auto-expand would pop the form over the teaching.
@@ -3167,7 +3228,10 @@ export function DockOverlay({
 								</div>
 							) : pending ? (
 								<QuestionDock
+									key={pending.key}
 									chatId={chatId}
+									oralExamSource={oralExamSource}
+									voiceLessonActive={voiceLessonActive}
 									viewReader={nativeViewReader}
 									toolName={pending.tool as "quiz" | "probe" | "ask_user_question" | "explain" | "recall"}
 									toolCallId={pending.toolCallId}

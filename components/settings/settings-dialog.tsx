@@ -22,7 +22,6 @@
  */
 
 import {
-	createContext,
 	useCallback,
 	useContext,
 	useEffect,
@@ -62,6 +61,9 @@ import { PluginSettingsPage } from "./plugin-settings-page.tsx";
 import { usePlugins } from "@/components/plugins";
 import { ChatGPTUIProvider } from "./chatgpt-connection.tsx";
 import { NativeSubscriptionUIProvider } from "./subscription-connections.tsx";
+import { DialogContext, WriteOrderContext, type SettingsWriteOrder } from "./settings-dialog-context.ts";
+
+export { useSettingsDialog } from "./settings-dialog-context.ts";
 
 /** Owner (2026-09-20): hints earn their place — mechanics-explaining
  *  prose is out; only the keyboard note stays (storage location is a
@@ -81,27 +83,17 @@ type SectionId = (typeof SECTIONS)[number]["id"] | "plugins" | "core-plugins" | 
  *  click lands on the Deepgram row). `row` is the KEY ID (the env-var
  *  name, e.g. DEEPGRAM_API_KEY — KeysSection's openRow state), not the
  *  row's testid. */
-const DialogContext = createContext<{ open: (section?: string, row?: string) => void }>({ open: () => {} });
 // Authority belongs to the persistent Settings host, not a particular field or
 // open/close lifetime: a delayed response must not roll back a newer ACK.
-interface SettingsWriteOrder {
-	issued: number;
-	acknowledged: number;
-	disclosureSave?: Promise<void>;
-	record?: UserSettings;
-	fileAccessError?: string | null;
-	pendingWrites: number;
-	promptDeletion?: Promise<void>;
-	listeners: Set<(record: UserSettings, fileAccessError: string | null) => void>;
+function newWriteOrder(): SettingsWriteOrder {
+	return { issued: 0, acknowledged: 0, pendingWrites: 0, listeners: new Set() };
 }
-const newWriteOrder = (): SettingsWriteOrder => ({ issued: 0, acknowledged: 0, pendingWrites: 0, listeners: new Set() });
 // Settings runs on supported browsers that predate Promise.withResolvers.
 function settingsCompletion() {
 	let resolve!: () => void;
 	const promise = new Promise<void>(done => { resolve = done; });
 	return { promise, resolve };
 }
-const WriteOrderContext = createContext<RefObject<SettingsWriteOrder> | null>(null);
 
 /** AppShell-level mount: the sidebar row and the mod+, chord call this.
  *  `open(section)` lands the dialog on a specific section (the first-run
@@ -146,10 +138,6 @@ export function SettingsDialogProvider({
 			)}
 		</DialogContext.Provider></WriteOrderContext.Provider></NativeSubscriptionUIProvider></ChatGPTUIProvider>
 	);
-}
-
-export function useSettingsDialog() {
-	return useContext(DialogContext);
 }
 
 function SettingsDialog({

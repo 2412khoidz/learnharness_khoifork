@@ -16,6 +16,7 @@ import {
 	AttachmentError,
 	closePhoneUploadSession,
 	createPhoneUploadSession,
+	extractLatestLhrUrl,
 	pollPhoneUploadSession,
 	rankLanAddresses,
 	saveAttachmentFile,
@@ -32,6 +33,7 @@ import {
 } from "../app/api/attachments/phone/route.ts";
 import {
 	findInstalledCloudflared,
+	probeTunnelUrl,
 	resolveCloudflaredAsset,
 	waitForTunnelReadiness,
 } from "../src/server/tunnel-binary.ts";
@@ -198,6 +200,15 @@ describe("rankLanAddresses and phone upload HTTP server", () => {
 		assert.match(html, /id="hd"/);
 		assert.match(html, /XMLHttpRequest/);
 		assert.ok(!html.includes("https://"), "mobile upload page must stay 100% offline/self-contained");
+		assert.match(html, /id="tab-voice"/);
+		assert.match(html, /id="reader-voice"/);
+		const phoneBase = `http://127.0.0.1:${session.port}/p/${session.token}`;
+		const worklet = await fetch(`${phoneBase}/assets/pcm-capture.js`);
+		assert.equal(worklet.status, 200);
+		assert.match(await worklet.text(), /registerProcessor/);
+		assert.equal((await fetch(`${phoneBase}/voice/api/models`)).status, 200);
+		assert.equal((await fetch(`${phoneBase}/voice/api/settings`)).status, 404);
+		assert.equal((await fetch(`http://127.0.0.1:${session.port}/p/wrong-token/voice/api/models`)).status, 404);
 
 		const pingRes = await fetch(`http://127.0.0.1:${session.port}/p/${session.token}/ping`);
 		assert.equal(pingRes.status, 200);
@@ -507,6 +518,111 @@ describe("phone upload cross-network tunnel support", () => {
 		await warmPhoneUploadTunnel({ interfaces: wifiB, tunnelSpawner: spawner });
 		assert.equal(spawnCount, 2);
 		assert.equal(closedCount, 1);
+	});
+
+	it("extracts latest rotated *.lhr.life URL and ignores localhost.run admin links", () => {
+		const banner = [
+			"\x1b[32me022677bffd8a6.app.lhr.life tunneled with tls termination, https://e022677bffd8a6.app.lhr.life\x1b[0m",
+			"For a long-lived, stable domain, get a custom domain plan at https://admin.localhost.run/",
+			"This domain periodically rotates to a new one.",
+			"fresh9988aabb11.app.lhr.life tunneled with tls termination, https://fresh9988aabb11.app.lhr.life",
+		].join("\n");
+		assert.equal(extractLatestLhrUrl(banner), "https://fresh9988aabb11.app.lhr.life");
+		assert.equal(extractLatestLhrUrl("Visit https://admin.localhost.run/ for plans"), null);
+	});
+
+	it("rejects HTTP 200 HTML error pages in probeTunnelUrl and waitForTunnelReadiness", async () => {
+		const fakeNoTunnelHtml = "<html><body><h1>No tunnel here</h1></body></html>";
+		assert.equal(
+			await probeTunnelUrl(
+				"https://stale.app.lhr.life",
+				"/__probe/test",
+				500,
+				async () => new Response(fakeNoTunnelHtml, { status: 200, headers: { "Content-Type": "text/html" } }),
+			),
+			false,
+		);
+		assert.equal(
+			await probeTunnelUrl(
+				"https://alive.trycloudflare.com",
+				"/__probe/test",
+				500,
+				async () => new Response("ok", { status: 200, headers: { "Content-Type": "text/plain" } }),
+			),
+			true,
+		);
+
+		let attempt = 0;
+		const readyAfterRealOk = await waitForTunnelReadiness(
+			"https://demo-probe-body.trycloudflare.com",
+			"/__probe/test",
+			() => false,
+			300,
+			{
+				pollIntervalMs: 5,
+				resolvePublic: async () => ["104.16.231.132"],
+				lookupOs: async () => "104.16.231.132",
+				fetchFn: async () => {
+					attempt++;
+					return attempt === 1
+						? new Response(fakeNoTunnelHtml, { status: 200 })
+						: new Response("ok", { status: 200 });
+				},
+			},
+		);
+		assert.equal(readyAfterRealOk, true);
+		assert.equal(attempt, 2);
+
+		const stuckHtml = await waitForTunnelReadiness(
+			"https://demo-stuck-html.trycloudflare.com",
+			"/__probe/test",
+			() => false,
+			80,
+			{
+				pollIntervalMs: 5,
+				resolvePublic: async () => ["104.16.231.132"],
+				lookupOs: async () => "104.16.231.132",
+				fetchFn: async () => new Response(fakeNoTunnelHtml, { status: 200 }),
+			},
+		);
+		assert.equal(stuckHtml, false);
+	});
+
+	it("replaces dead standby tunnel when healthCheck returns false and reuses healthy standby", async () => {
+		let staleClosed = 0;
+		const staleSpawner: PhoneTunnelSpawner = (_port, callbacks) => {
+			callbacks.onReady("https://dead-old.lhr.life");
+			return {
+				close() {
+					staleClosed++;
+				},
+			};
+		};
+		const freshSpawner: PhoneTunnelSpawner = (_port, callbacks) => {
+			callbacks.onReady("https://fresh-ok.trycloudflare.com");
+			return { close() {} };
+		};
+
+		await warmPhoneUploadTunnel({ tunnelSpawner: staleSpawner });
+		// Failing healthCheck closes stale handle and starts freshSpawner.
+		await warmPhoneUploadTunnel({
+			tunnelSpawner: freshSpawner,
+			healthCheck: async () => false,
+		});
+		assert.equal(staleClosed, 1);
+
+		const session = await createPhoneUploadSession({
+			host: "127.0.0.1",
+			enableTunnel: true,
+			healthCheck: async (url, pingPath) => {
+				assert.equal(url, "https://fresh-ok.trycloudflare.com");
+				assert.match(pingPath, /^\/__probe\//);
+				return true;
+			},
+		});
+		assert.equal(session.tunnelStatus, "ready");
+		assert.equal(session.tunnelUrl, "https://fresh-ok.trycloudflare.com");
+		await closePhoneUploadSession(session.sessionId);
 	});
 });
 

@@ -32,6 +32,7 @@ import type {
 	NotesSource,
 } from "./contracts.ts";
 import type { UserSettings } from "./settings.ts";
+import type { OralExamTranscript } from "./oral-exam.ts";
 import type { Theme, ThemeFile } from "./themes.ts";
 
 // ─── Plugin sessions — plugin-owned data, separate from core chats ──────────
@@ -57,6 +58,8 @@ export interface ChatStore {
 	/** Create a session record; kind "practice" marks a practice session
 	 *  (absent = teach, the default). */
 	createChat(title: string, kind?: "practice"): ChatRecord;
+	createOralExam(title: string, topic: string, sourceChatId?: string): ChatRecord;
+	saveOralExamTranscript(id: string, startIndex: number, transcript: OralExamTranscript): "saved" | "missing" | "gap";
 	/** The full record, or null if unknown id / corrupt file. */
 	getChat(id: string): ChatRecord | null;
 	/** All sessions, newest activity first (the sidebar's list view). */

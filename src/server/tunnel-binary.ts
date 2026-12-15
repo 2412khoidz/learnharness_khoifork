@@ -65,6 +65,11 @@ export function findInstalledCloudflared(
 	const cached = path.join(/* turbopackIgnore: true */ binDir, binaryName);
 	if (isUsableBinary(cached)) return cached;
 
+	if (process.platform === "win32" && env.APPDATA?.trim()) {
+		const appDataCached = path.join(/* turbopackIgnore: true */ env.APPDATA.trim(), "ChronoHarness", "data", "bin", binaryName);
+		if (isUsableBinary(appDataCached)) return appDataCached;
+	}
+
 	const pathVar = env.PATH ?? env.Path ?? "";
 	for (const entry of pathVar.split(path.delimiter)) {
 		const trimmed = entry.trim().replace(/^"+|"+$/g, "");
@@ -225,6 +230,44 @@ async function resolveTunnelHostname(
 	return false;
 }
 
+async function isExpectedProbeResponse(res: Response, normalizedPing: string): Promise<boolean> {
+	if (!res.ok) return false;
+	if (normalizedPing.startsWith("/__probe/") || normalizedPing.endsWith("/ping")) {
+		try {
+			const text = (await res.text()).trim();
+			return text === "ok";
+		} catch {
+			return false;
+		}
+	}
+	return true;
+}
+
+/** Probe an already-running tunnel URL once to confirm it still routes to the local server. */
+export async function probeTunnelUrl(
+	tunnelUrl: string,
+	pingPath: string,
+	timeoutMs = 4_000,
+	fetchFn: typeof fetch = fetch,
+): Promise<boolean> {
+	const normalizedPing = pingPath.startsWith("/") ? pingPath : `/${pingPath}`;
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	timer.unref?.();
+	try {
+		const res = await fetchFn(`${tunnelUrl.replace(/\/+$/, "")}${normalizedPing}`, {
+			method: "GET",
+			cache: "no-store",
+			signal: controller.signal,
+		});
+		return await isExpectedProbeResponse(res, normalizedPing);
+	} catch {
+		return false;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /**
  * Wait for a new Quick Tunnel hostname to resolve on Cloudflare/Google public DNS before calling OS fetch,
  * preventing Windows DNS Client from caching an early NXDOMAIN while the subdomain finishes propagating.
@@ -274,7 +317,7 @@ export async function waitForTunnelReadiness(
 				cache: "no-store",
 				signal: controller.signal,
 			});
-			if (res.ok) return true;
+			if (await isExpectedProbeResponse(res, normalizedPing)) return true;
 		} catch {
 			// OS DNS resolver may lag public DNS by ~1s; retry briefly
 		} finally {

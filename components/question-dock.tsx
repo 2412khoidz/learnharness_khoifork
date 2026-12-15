@@ -5,11 +5,13 @@ import type { ViewReaderRef, NativeQuestionViewState } from "./session-view-read
 import { ArrowDownIcon, ChevronRightIcon, PlayIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { finishDictation, isDictationActive, joinDictation, useDictationTarget } from "@/components/dictation";
+import { isOralMicrophoneReserved, useOralMicrophoneReserved } from "@/components/dictation-state";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { PathInput, pathInputClassName } from "@/components/path-input";
 import { PhoneUploadButton } from "@/components/phone-upload-button";
+import { QuestionOralExam } from "@/components/question-oral-exam";
 import { MalformedQuestion } from "@/components/malformed-question";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { QuestionPreview } from "@/components/question-preview";
@@ -35,6 +37,8 @@ import {
 	type AskToolInput,
 	type DockSelection,
 	type ExplainToolInput,
+	type OralQuestionSource,
+	type OralQuestionAnswer,
 	type QuestionAnswerData,
 	type QuestionFormDraft,
 	type QuestionData,
@@ -174,6 +178,8 @@ export function questionCardStandIn(doc: Document, c: QuestionCardContent): { qu
  */
 
 export interface QuestionDockProps {
+	oralExamSource?: (question: string, details?: string) => OralQuestionSource;
+	voiceLessonActive?: boolean;
 	chatId?: string;
 	/** Private click-time view read: no draft save or dictation flush. */
 	viewReader?: ViewReaderRef<NativeQuestionViewState>;
@@ -227,6 +233,8 @@ export interface QuestionDockProps {
 
 export function QuestionDock({
 	chatId = "unknown",
+	oralExamSource,
+	voiceLessonActive,
 	viewReader,
 	toolName,
 	toolCallId,
@@ -290,6 +298,8 @@ export function QuestionDock({
 				<QuestionDockForm
 					key={`${chatId}:${toolCallId}`}
 					chatId={chatId}
+					oralExamSource={oralExamSource}
+					voiceLessonActive={voiceLessonActive}
 					viewReader={viewReader}
 					toolName={toolName}
 					toolCallId={toolCallId}
@@ -386,6 +396,8 @@ export function QuestionDockBar({
 /** The expanded question: label, question, options, and the unified bottom row. */
 function QuestionDockForm({
 	chatId = "unknown",
+	oralExamSource,
+	voiceLessonActive,
 	viewReader,
 	toolName,
 	toolCallId,
@@ -406,6 +418,7 @@ function QuestionDockForm({
 	onLayout,
 }: Omit<QuestionDockProps, "expanded" | "onExpand" | "reveal">) {
 	const kind = toolQuestionKind(toolName);
+	const oralMicReserved = useOralMicrophoneReserved();
 	const timer = useRecallTimer(`${chatId}:${toolCallId}`, kind === "explain" && dictationClaim);
 	const [manualMinutes, setManualMinutes] = useState("");
 	const controller = useOptionalInteractionLayers();
@@ -472,6 +485,7 @@ function QuestionDockForm({
 	const [thinking, setThinking] = useState(initialDraft?.thinking ?? "");
 	const [other, setOther] = useState(initialDraft?.other ?? "");
 	const [text, setText] = useState(initialDraft?.text ?? "");
+	const [oralExam, setOralExam] = useState(initialDraft?.oralExam);
 	// Mirrors the working out for the side thread (nudges respond to it).
 	useEffect(() => {
 		if (workingRef) workingRef.current = (qd.mode === "text" ? text : thinking).trim();
@@ -483,6 +497,7 @@ function QuestionDockForm({
 	 * in time — submit reads these, kept current at every write site. */
 	const thinkingTextRef = useRef(initialDraft?.thinking ?? "");
 	const answerTextRef = useRef(initialDraft?.text ?? "");
+	const oralExamRef = useRef(initialDraft?.oralExam);
 	// Confidence (owner, 2026-10-01): an index into CONFIDENCE_STOPS,
 	// resting at 50 — a real coin flip by definition, untouched or
 	// deliberate (the same number, the same meaning). The dock unmounts
@@ -545,7 +560,8 @@ function QuestionDockForm({
 	const viewPresentationKey = JSON.stringify({ ...toClientQuestion(qd), questionType: qd.questionType });
 	useLayoutEffect(() => { viewReader?.changed?.(); }, [viewReader, sel, other, text, thinking, confIdx, viewPresentationKey]);
 	const submit = () => {
-		if (!canSubmit || compactionRunning || preparing) return;
+		if (voiceLessonActive) return;
+		if ((!canSubmit && !oralExamRef.current) || compactionRunning || preparing || isOralMicrophoneReserved()) return;
 		if (onPrepareSubmission) {
 			onPrepareSubmission({ question: qd, isCurrent: () => mounted.current && currentQuestion.current === qd && isInteractionScopeEligible(rootRef.current, controller), capture: captureRequest });
 			return;
@@ -562,6 +578,19 @@ function QuestionDockForm({
 		}
 		void finishDictation().then(doSubmit);
 	};
+	const submitLatest = useRef(submit);
+	submitLatest.current = submit;
+	const saveFormDraft = () => {
+		const { sel, other, confIdx } = formValues.current;
+		onSaveDraft?.({
+			selection: { ...sel, selected: new Set(sel.selected) },
+			thinking: thinkingTextRef.current,
+			other,
+			text: answerTextRef.current,
+			oralExam: oralExamRef.current,
+			confidenceIndex: confIdx,
+		});
+	};
 	const captureRequest = (): AnswerRequest => {
 		const { sel, other, confIdx } = formValues.current;
 		const req: AnswerRequest = {
@@ -569,6 +598,7 @@ function QuestionDockForm({
 			values: [...sel.selected].map((i) => qd.options[i]!.value),
 			other: sel.otherSelected ? other : undefined,
 			text: qd.mode === "text" ? answerTextRef.current : undefined,
+			oralExam: oralExamRef.current,
 			thinking: qd.mode !== "text" ? thinkingTextRef.current.trim() || undefined : undefined,
 			// Always sent on quiz answers (owner: 50 must mean 50, never
 			// "untouched"); buildAnswer drops it on "I don't know".
@@ -577,17 +607,11 @@ function QuestionDockForm({
 		};
 		// Snapshot before optimistic submission unmounts the form. Ref values
 		// include the dictation finals that just landed, unlike stale closures.
-		onSaveDraft?.({
-			selection: { ...sel, selected: new Set(sel.selected) },
-			thinking: thinkingTextRef.current,
-			other,
-			text: answerTextRef.current,
-			confidenceIndex: confIdx,
-		});
+		saveFormDraft();
 		return req;
 	};
 	const doSubmit = () => {
-		if (!canSubmit) return;
+		if (!canSubmit && !oralExamRef.current) return;
 		onSubmit(buildAnswer(qd, captureRequest(), toolName));
 	};
 
@@ -618,6 +642,16 @@ function QuestionDockForm({
 	const [kbdIdx, setKbdIdx] = useState<number | null>(null);
 	const otherInputRef = useRef<HTMLDivElement>(null);
 	const answerRef = useRef<HTMLDivElement>(null);
+	const acceptOralAnswer = (answer: OralQuestionAnswer) => {
+		if (oralExamRef.current) return;
+		answerTextRef.current = answer.answer;
+		const submission = { endedBy: answer.endedBy, followUps: answer.followUps };
+		oralExamRef.current = submission;
+		setText(answer.answer);
+		setOralExam(submission);
+		saveFormDraft();
+		submitLatest.current();
+	};
 	const thinkingRef = useRef<HTMLDivElement>(null);
 	// One row past the options is the trailing row: quiz → don't-know,
 	// ask → Other (a question never has both). Text mode (ask/explain)
@@ -1133,6 +1167,7 @@ function QuestionDockForm({
 				{timer.timer.interrupted && <span>Timer interrupted; set the time to confirm it.</span>}
 			</div>}
 			<form
+				hidden={voiceLessonActive}
 				className="border-t border-border/60 p-1.5"
 				onSubmit={(e) => {
 					e.preventDefault();
@@ -1144,9 +1179,16 @@ function QuestionDockForm({
 					className="rounded-[10px] border border-border/70 bg-background/60 transition-colors focus-within:border-primary/50"
 				>
 					<div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-						{qd.mode === "text" ? "Your answer" : "YOUR THINKING"}
+						{qd.mode === "text" ? oralExam ? "Trả lời câu gốc" : "Your answer" : "YOUR THINKING"}
 					</div>
-					{qd.mode === "text" ? (
+					{oralExam ? (
+						<div className="px-2.5 py-2">
+							<p role="status" className="mb-1 text-xs text-muted-foreground">
+								{oralExam.endedBy === "learner" ? "Bạn đã kết thúc sớm. Bài chấm dựa trên phần đã trả lời." : "Giám khảo đã chốt bài."}
+							</p>
+							<div className="max-h-48 overflow-y-auto whitespace-pre-wrap">{text}</div>
+						</div>
+					) : qd.mode === "text" ? (
 						<PathInput
 							ref={answerRef}
 							value={text}
@@ -1213,21 +1255,38 @@ function QuestionDockForm({
 							)}
 						/>
 					)}
+					{!!oralExam?.followUps.length && (
+						<div className="max-h-52 space-y-3 overflow-y-auto border-t border-border/60 px-2.5 py-2">
+							{oralExam.followUps.map((followUp, index) => (
+								<div key={index} className="space-y-1 text-sm">
+									<div className="font-medium">{followUp.question}</div>
+									<div className="whitespace-pre-wrap">{followUp.answer}</div>
+								</div>
+							))}
+						</div>
+					)}
 					<div className="flex items-center justify-between gap-2 p-1">
 						<span aria-hidden className="pl-1.5 text-xs text-muted-foreground">
 							{compactionRunning ? "compacting session…" : "↵ submits · ⇧↵ newline"}
 						</span>
-						<PhoneUploadButton
-							editorRef={qd.mode === "text" ? answerRef : thinkingRef}
-							compact
-							disabled={compactionRunning || preparing}
-						/>
+						<span className="flex min-w-0 flex-wrap items-center gap-1">
+							<PhoneUploadButton
+								editorRef={qd.mode === "text" ? answerRef : thinkingRef}
+								compact
+								disabled={compactionRunning || preparing}
+							/>
+							{qd.mode === "text" && oralExamSource && !oralExam && <QuestionOralExam
+								source={() => oralExamSource(qd.question, qd.context)}
+								disabled={!active || compactionRunning || !!preparing}
+								onAnswer={acceptOralAnswer}
+							/>}
+						</span>
 						<Button
 							type="submit"
-							disabled={!canSubmit || compactionRunning || preparing}
+							disabled={!canSubmit || compactionRunning || preparing || oralMicReserved}
 							className="ml-auto h-9 rounded-[6px] px-3.5 text-sm font-medium"
 						>
-							Submit answer
+							{oralExam ? "Thử nộp lại" : "Submit answer"}
 						</Button>
 					</div>
 				</div>

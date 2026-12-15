@@ -1352,7 +1352,14 @@ it("explain tool call persists as a pending part; the free-text answer reveals t
 		committedAnswer: EXPLAIN_INPUT.correctAnswer,
 		createdAt: new Date().toISOString(),
 	};
-	const answer = buildAnswer(qd, { text: "It stays near the Sun." });
+	const oralExam = {
+		endedBy: "examiner" as const,
+		followUps: [
+			{ question: "When can you see Mercury?", answer: "Near sunrise or sunset." },
+			{ question: "What limits the viewing window?", answer: "The Sun's glare and the horizon." },
+		],
+	};
+	const answer = buildAnswer(qd, { text: "It stays near the Sun.", oralExam });
 	assert.equal(answer.correct, undefined, "no client grading — the model grades");
 
 	await drainTurn(post(chat.id, { type: "answer", toolCallId: "call-1", answer }), factory);
@@ -1361,14 +1368,16 @@ it("explain tool call persists as a pending part; the free-text answer reveals t
 	const view2 = projectView(saved2.messages);
 	const part = view2[1]!.parts.find((p) => p.type === "tool-explain");
 	assert.equal((part as { state?: string }).state, "output-available");
-	const out = (part as { output?: { committed?: string; explanation?: string } }).output!;
+	const out = (part as { output?: { committed?: string; explanation?: string; oralExam?: unknown } }).output!;
 	assert.equal(out.committed, EXPLAIN_INPUT.correctAnswer, "the commitment snapshots into the answer record");
 	assert.equal(out.explanation, undefined, "no explanation remnant — one committed field (owner 2026-09-27)");
+	assert.deepEqual(out.oralExam, oralExam);
 
 	// The model's continuation saw the answer JSON (fork 1: the answer IS
 	// the call's tool result) — his text AND the commitment snapshot ride it.
 	const seen = calls[1]!.join("\n");
 	assert.match(seen, /It stays near the Sun\./);
+	assert.match(seen, /oralExam.*examiner.*When can you see Mercury\?.*Near sunrise or sunset\..*What limits the viewing window\?/);
 	assert.match(seen, /committed/);
 	assert.match(seen, /small angular separation/);
 	assert.ok(!/"explanation"/.test(seen), "the answer record carries no explanation field");

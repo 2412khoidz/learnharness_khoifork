@@ -254,6 +254,12 @@ export function parseChatInput(input: unknown): ChatInput {
 				throw new ChatInputError("answer input requires the graded answer object");
 			}
 			const answer = i.answer as QuestionAnswerData;
+			const oral = answer.oralExam;
+			if (oral !== undefined && (!oral || (oral.endedBy !== "examiner" && oral.endedBy !== "learner") ||
+				!Array.isArray(oral.followUps) || oral.followUps.some(turn => !turn || typeof turn.question !== "string" ||
+				!turn.question.trim() || typeof turn.answer !== "string"))) {
+				throw new ChatInputError("Oral exam requires an ending reason and separate follow-up questions and answers");
+			}
 			const images = parseImageChannels(answer.images);
 			const occurrence = parseOptionalOccurrence(i.occurrence, images);
 			const { images: _images, ...fields } = answer;

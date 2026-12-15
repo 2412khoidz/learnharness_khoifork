@@ -841,7 +841,7 @@ function PhoneUploadDialogBody({
 							size="sm"
 							onClick={() => {
 								forceNewRef.current = true;
-								refreshTunnelRef.current = tunnelStatus === "error";
+								refreshTunnelRef.current = tunnelStatus !== "off";
 								setReloadNonce((n) => n + 1);
 							}}
 						>

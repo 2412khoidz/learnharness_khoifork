@@ -27,6 +27,11 @@ function resolveAssetFile(relativeSegments: string[]): string | null {
 
 /** Resolve local font and KaTeX static assets bundled into both dev and packaged standalone builds. */
 export function resolveMobileAsset(assetSegments: string[]): ResolvedMobileAsset | null {
+	if (assetSegments.length === 1 && (assetSegments[0] === "phone-voice.js" || assetSegments[0] === "pcm-capture.js")) {
+		const filePath = resolveAssetFile(assetSegments[0] === "phone-voice.js"
+			? ["public", "phone-voice.js"] : ["public", "worklets", "pcm-capture.js"]);
+		return filePath ? { filePath, contentType: "application/javascript; charset=utf-8" } : null;
+	}
 	if (assetSegments.length === 1 && assetSegments[0] === "cmunbx.ttf") {
 		const filePath = resolveAssetFile(["public", "fonts", "cmunbx.ttf"]);
 		return filePath ? { filePath, contentType: "font/ttf" } : null;
@@ -120,7 +125,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
   .brand-sub { font-family: var(--font-mono); font-size: 10px; color: var(--muted); margin-top: 2px; letter-spacing: 0.03em; text-transform: uppercase; }
   .status-pill { font-family: var(--font-mono); font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
   #header-badge::before { content: ""; width: 7px; height: 7px; border-radius: 999px; background: var(--success); flex-shrink: 0; }
-  .tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; padding: 8px 10px; background: var(--card); border-bottom: 1px solid var(--border); }
+  .tabs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; padding: 8px 10px; background: var(--card); border-bottom: 1px solid var(--border); }
   .tab-btn { border: 1px solid transparent; background: transparent; color: var(--muted); border-radius: 11px; padding: 7px 4px; min-height: 40px; font-size: 11.5px; font-weight: 600; cursor: pointer; text-align: center; white-space: nowrap; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; transition: background 0.15s, color 0.15s, border-color 0.15s, transform 0.1s; }
   .tab-btn svg { width: 17px; height: 17px; flex-shrink: 0; }
   .tab-label { overflow: hidden; text-overflow: ellipsis; max-width: 100%; line-height: 1.1; }
@@ -228,6 +233,11 @@ export function buildMobileHtml(uploadEndpoint: string): string {
   .attach-chip.error { border-color: var(--error); color: var(--error); }
   .attach-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 175px; }
   .attach-chip-x { border: none; background: transparent; color: var(--muted); font-size: 13px; line-height: 1; padding: 0 2px; cursor: pointer; }
+  .phone-voice-form { display:grid; gap:8px; }
+  .phone-voice-form label { font-size:13px; }
+  .phone-voice-form .field { font-size:16px; }
+  .phone-voice-controls { display:flex; gap:6px; flex-wrap:wrap; padding:8px 0; }
+  #phone-voice-transcript { white-space:pre-wrap; overflow-wrap:anywhere; }
   .hidden { display: none !important; }
   .error-box { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--error); background: var(--card); font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
 </style>
@@ -262,6 +272,10 @@ export function buildMobileHtml(uploadEndpoint: string): string {
       <button type="button" class="tab-btn" id="tab-exam">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         <span class="tab-label">Chat</span>
+      </button>
+      <button type="button" class="tab-btn" id="tab-voice">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M9 22h6"/></svg>
+        <span class="tab-label">Giọng nói</span>
       </button>
     </nav>
 
@@ -534,6 +548,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
           </div>
         </div>
         <div class="serif" id="reader-title" style="font-size:18px;font-weight:700;line-height:1.25;margin-bottom:8px"></div>
+        <button type="button" class="btn btn-sm" id="reader-voice" style="margin-bottom:10px">Học bằng giọng nói</button>
 
         <div id="reader-notes-box" class="subcard hidden">
           <div class="row-between" style="margin-bottom:6px">
@@ -569,6 +584,47 @@ export function buildMobileHtml(uploadEndpoint: string): string {
         </div>
         <p id="reader-status" class="muted mono" style="font-size:11px;margin-top:8px;margin-bottom:0"></p>
       </div>
+    </section>
+    <section class="panel" id="panel-voice" lang="vi" data-voice-base="${baseTokenPath}">
+      <form class="phone-voice-form" id="phone-voice-form">
+        <label for="phone-voice-mode">Chế độ</label>
+        <select class="field" id="phone-voice-mode">
+          <option value="lesson">Học bằng giọng nói</option>
+          <option value="exam">Ôn vấn đáp</option>
+        </select>
+        <label for="phone-voice-source">Phiên học</label>
+        <select class="field" id="phone-voice-source"><option value="">Chọn phiên học</option></select>
+        <div id="phone-voice-lesson" class="phone-voice-form">
+          <label for="phone-voice-teacher">Model dạy học</label>
+          <select class="field" id="phone-voice-teacher">
+            <option value="session">Model của phiên + giọng Gemini</option>
+            <option value="gemini">Gemini 4 Live trực tiếp</option>
+          </select>
+        </div>
+        <div id="phone-voice-exam" class="phone-voice-form hidden">
+          <label for="phone-voice-topic">Chủ đề vấn đáp</label>
+          <input class="field" id="phone-voice-topic" maxlength="400" placeholder="Dùng tên phiên nếu để trống">
+          <label for="phone-voice-bank">Ngân hàng câu hỏi</label>
+          <input class="field" id="phone-voice-bank" type="file" accept=".pdf,.txt,.md" style="display:block">
+          <div id="phone-voice-bank-options" class="phone-voice-form hidden">
+            <label for="phone-voice-order">Thứ tự câu hỏi</label>
+            <select class="field" id="phone-voice-order"><option value="file">Theo thứ tự tệp</option><option value="shuffle">Xáo câu</option></select>
+            <label for="phone-voice-examiner">Model giám khảo</label>
+            <select class="field" id="phone-voice-examiner"><option value="">Model của phiên</option></select>
+          </div>
+          <label for="phone-voice-instructions">Yêu cầu giám khảo</label>
+          <textarea class="field" id="phone-voice-instructions" maxlength="2000"></textarea>
+        </div>
+        <button type="submit" class="btn btn-primary btn-block" id="phone-voice-start">Bắt đầu</button>
+      </form>
+      <div class="phone-voice-controls">
+        <button type="button" class="btn btn-sm hidden" id="phone-voice-answer">Nói xong</button>
+        <button type="button" class="btn btn-sm hidden" id="phone-voice-pause">Tắt mic</button>
+        <button type="button" class="btn btn-sm hidden" id="phone-voice-retry">Thử lại</button>
+        <button type="button" class="btn btn-sm hidden" id="phone-voice-stop">Kết thúc</button>
+      </div>
+      <p class="muted" role="status" id="phone-voice-status" aria-live="polite"></p>
+      <div class="msg-list" id="phone-voice-transcript" aria-label="Bản chép giọng nói"></div>
     </section>
   </main>
 
@@ -881,6 +937,14 @@ export function buildMobileHtml(uploadEndpoint: string): string {
     ratingInFlight: false,
     pollTimer: null
   };
+  var voiceSavedSession = null;
+  document.addEventListener("lh-phone-voice-saved", function (event) {
+    voiceSavedSession = event.detail;
+    if (state.activeTab === "exam" && state.activeSession?.id === voiceSavedSession) {
+      voiceSavedSession = null;
+      openSessionReader(event.detail);
+    }
+  });
 
   function showErrorBox(containerId, message, onRetry) {
     var box = byId(containerId);
@@ -897,12 +961,18 @@ export function buildMobileHtml(uploadEndpoint: string): string {
 
   function activateTab(name) {
     state.activeTab = name;
-    ["photo", "cards", "plan", "log", "exam"].forEach(function (t) {
+    ["photo", "cards", "plan", "log", "exam", "voice"].forEach(function (t) {
       byId("tab-" + t).classList.toggle("active", t === name);
       byId("panel-" + t).classList.toggle("active", t === name);
     });
     if (name !== "exam") stopPolling();
     if (name !== "photo" && !state.examPrep) loadCompanionState();
+    document.dispatchEvent(new CustomEvent("lh-phone-tab", { detail: name }));
+    if (name === "exam" && voiceSavedSession && state.activeSession?.id === voiceSavedSession) {
+      var id = voiceSavedSession;
+      voiceSavedSession = null;
+      openSessionReader(id);
+    }
   }
 
   byId("tab-photo").addEventListener("click", function () { activateTab("photo"); });
@@ -910,6 +980,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
   byId("tab-plan").addEventListener("click", function () { activateTab("plan"); });
   byId("tab-log").addEventListener("click", function () { activateTab("log"); });
   byId("tab-exam").addEventListener("click", function () { activateTab("exam"); });
+  byId("tab-voice").addEventListener("click", function () { activateTab("voice"); });
 
   function renderHeaderBadge() {
     var ex = state.examPrep;
@@ -1575,6 +1646,9 @@ export function buildMobileHtml(uploadEndpoint: string): string {
     byId("exam-home").classList.add("hidden");
     byId("session-reader").classList.remove("hidden");
     byId("reader-title").textContent = detail.title || "Lesson";
+    byId("reader-voice").classList.toggle("hidden", !!detail.oralExam);
+    byId("reader-voice").dataset.chatId = detail.id || "";
+    byId("reader-voice").dataset.title = detail.title || "";
     byId("reader-mode-badge").textContent = (detail.mode || "teach").toUpperCase();
     byId("reader-notes").value = detail.notes || "";
     byId("reader-busy").classList.toggle("hidden", !detail.busy);
@@ -2403,6 +2477,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
   loadCompanionState();
 })();
 </script>
+<script defer src="${assetsBaseLiteral}/phone-voice.js"></script>
 </body>
 </html>`;
 }

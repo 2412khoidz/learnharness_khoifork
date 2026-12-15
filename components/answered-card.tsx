@@ -287,7 +287,22 @@ export function AnsweredCard({
 				</div>
 			)}
 
+			{answer.oralExam && (
+				<p role="status" className="mt-2 text-xs text-muted-foreground">
+					{answer.oralExam.endedBy === "learner" ? "Bạn đã kết thúc sớm. Bài chấm dựa trên phần đã trả lời." : "Giám khảo đã chốt bài."}
+				</p>
+			)}
 			{answer.text && <div className="lh-prose mt-2 whitespace-pre-wrap">“<PathText text={answer.text} />”</div>}
+			{!!answer.oralExam?.followUps.length && (
+				<div className="mt-3 space-y-2 border-t border-border/60 pt-2">
+					{answer.oralExam.followUps.map((turn, index) => (
+						<div key={index} className="lh-prose whitespace-pre-wrap">
+							<div className="font-medium"><PathText text={turn.question} /></div>
+							<div><PathText text={turn.answer} /></div>
+						</div>
+					))}
+				</div>
+			)}
 			<SubmittedImages images={answer.images?.answer} />
 
 			{/* The confidence record (owner round 6): the slider's rail, disc

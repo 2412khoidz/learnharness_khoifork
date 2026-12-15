@@ -21,6 +21,7 @@ import { Type, type Static } from "typebox";
 import { stripModelValueDebris } from "./value-debris.ts";
 import { expandCitationsForModel } from "./citations.ts";
 import type { PluginSubmissionImages } from "./plugin-submissions.ts";
+import type { OralQuestionSubmission } from "./oral-exam.ts";
 
 // ─── shared types ───────────────────────────────────────────────────────────
 
@@ -454,6 +455,7 @@ export interface QuestionAnswerData {
 	answers: OptionAnswer[];
 	other?: string; // ask: "Other" free text
 	text?: string; // ask/explain: text-mode answer
+	oralExam?: OralQuestionSubmission;
 	/** The learner's reasoning on the QUESTION (renamed from `note`, owner
 	 *  2026-10-03 — "that's what it is"). */
 	thinking?: string;
@@ -495,6 +497,7 @@ export interface AnswerRequest {
 	values?: string[]; // option values
 	other?: string; // ask "Other"
 	text?: string; // ask text-mode
+	oralExam?: OralQuestionSubmission;
 	thinking?: string; // the reasoning-on-the-question channel (was `note`)
 	readingThinking?: string; // the thinking-while-reading channel (check answers)
 	confidence?: number; // quiz only: 0-100 raw probability — 50 is a real coin flip, always sent (owner, 2026-10-01)
@@ -528,6 +531,7 @@ export interface QuestionFormDraft {
 	thinking: string;
 	other: string;
 	text: string;
+	oralExam?: OralQuestionSubmission;
 	confidenceIndex: number;
 }
 
@@ -774,6 +778,12 @@ export function buildAnswer(qd: QuestionData, req: AnswerRequest, tool?: string)
 	}
 	if (req.other?.trim()) base.other = req.other.trim();
 	if (req.text?.trim()) base.text = req.text.trim();
+	if (qd.mode === "text" && req.oralExam) {
+		base.oralExam = {
+			endedBy: req.oralExam.endedBy,
+			followUps: req.oralExam.followUps.map(({ question, answer }) => ({ question: question.trim(), answer: answer.trim() })),
+		};
+	}
 
 	if (qd.kind === "quiz") {
 		base.correctIndices = qd.correctIndices ?? [];
@@ -835,6 +845,7 @@ export function compactAnswerForModel(ad: QuestionAnswerData): Record<string, un
 			return { index: a.index, label: a.label, ...(letter ? { letter } : {}) };
 		});
 	if (ad.text) out.text = expandCitationsForModel(ad.text);
+	if (ad.oralExam) out.oralExam = ad.oralExam;
 	if (ad.other) out.other = expandCitationsForModel(ad.other);
 	// The verdict + stated confidence are the learner's PERFORMANCE — new
 	// information the model needs for its next move. (dontKnow implies

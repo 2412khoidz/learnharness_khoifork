@@ -65,6 +65,7 @@ export interface MobileCompanionSessionItem {
 	id: string;
 	title: string;
 	mode: string;
+	oralExam?: boolean;
 	pinned?: boolean;
 	updatedAt: string;
 	messageCount: number;
@@ -91,6 +92,7 @@ export interface MobileCompanionSessionDetail {
 	id: string;
 	title: string;
 	mode: "teach" | "practice";
+	oralExam?: boolean;
 	notes: string;
 	busy: boolean;
 	pendingQuestionPrompt: string | null;
@@ -284,6 +286,7 @@ function readRecentSessions(chatsDir = PATHS.chats, limit = 10): MobileCompanion
 					id: record.id || entry.file.slice(0, -5),
 					title: record.title || "Untitled session",
 					mode: record.kind === "practice" ? "practice" : "teach",
+					...(record.oralExam ? { oralExam: true } : {}),
 					...(record.pinned ? { pinned: true } : {}),
 					updatedAt: typeof record.updatedAt === "string"
 						? record.updatedAt
@@ -1066,6 +1069,7 @@ function buildSessionDetail(
 		id: record.id || chatId,
 		title: record.title || "Untitled session",
 		mode: record.kind === "practice" ? "practice" : "teach",
+		...(record.oralExam ? { oralExam: true } : {}),
 		notes: typeof record.notes === "string" ? record.notes : "",
 		busy,
 		pendingQuestionPrompt,

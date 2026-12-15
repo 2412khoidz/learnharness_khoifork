@@ -14,8 +14,8 @@
 	"main": "electron/main.cjs",
 	"scripts": {
 		"postinstall": "node scripts/patch-google-stream.mjs",
-		"dev": "npm run plugins:build-core && npm run plugins:build-authoring && next dev -H localhost",
-		"build": "npm run plugins:build-core && npm run plugins:build-authoring && next build",
+		"dev": "npm run plugins:build-core && npm run plugins:build-authoring && node scripts/build-phone-voice.mjs && next dev -H localhost",
+		"build": "npm run plugins:build-core && npm run plugins:build-authoring && node scripts/build-phone-voice.mjs && next build",
 		"start": "next start -H localhost",
 		"test": "NODE_ENV=test tsx --test tests/*.test.ts tests/*.test.tsx",
 		"lint": "eslint .",
@@ -101,6 +101,7 @@
 		"concurrently": "^10.0.5",
 		"electron": "^44.9.3",
 		"electron-builder": "26.16.1",
+		"esbuild": "0.28.2",
 		"eslint": "^9.39.5",
 		"eslint-import-resolver-typescript": "^4.4.5",
 		"eslint-plugin-import": "^2.32.0",

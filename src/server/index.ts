@@ -70,6 +70,7 @@ export { runPiTurn, piTurnResponse, type PiTurnHandle, type PiTurnSpec } from ".
 export * from "./observability.ts";
 export { abortPluginWorkerActivity } from "./plugin-worker-activity.ts";
 export * from "./model-catalog.ts";
+export * from "./oral-exam-inference.ts";
 export { refreshModelCatalog } from "./remote-model-catalog.ts";
 export { subscriptionControlsResponse, subscriptionBrowserResponse } from "./web-subscription-http.ts";
 export { sessionCost } from "./pricing.ts";
@@ -82,6 +83,7 @@ export { claudeCodeInstallationResponse } from "./claude-code.ts";
 // No import side effects; the boot sync lives in stores.ts.
 export * from "./custom-provider.ts";
 export { customProviderGet, customProviderMutation } from "./custom-provider-http.ts";
+export { CustomBodyLimitError, readBoundedJson } from "./custom-provider-body.ts";
 export { prepareCoachAttachments, readCoachAttachment } from "./coach-attachments.ts";
 export {
 	AttachmentError,
@@ -95,6 +97,7 @@ export {
 export {
 	closePhoneUploadSession,
 	createPhoneUploadSession,
+	extractLatestLhrUrl,
 	pollPhoneUploadSession,
 	rankLanAddresses,
 	stopPhoneUploadTunnel,

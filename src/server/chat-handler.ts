@@ -245,6 +245,9 @@ export async function handleChatInput(
 	if (!initialRecord) {
 		return Response.json({ error: "Unknown chat" }, { status: 404 });
 	}
+	if (initialRecord.oralExam) {
+		return Response.json({ error: "This session uses Gemini Live." }, { status: 409 });
+	}
 	let record = initialRecord;
 
 	const capturedSession = { createdAt: record.createdAt, kind: record.kind };

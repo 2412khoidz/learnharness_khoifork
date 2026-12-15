@@ -97,6 +97,7 @@ function toolResultBody(result: ToolResultMessage, ctx?: MarkdownContext): { hea
 				dontKnow: boolean;
 				note: string;
 				text: string;
+				oralExam: { endedBy: "examiner" | "learner"; followUps: { question: string; answer: string }[] };
 				answers: string[];
 				other: string;
 				dismissed: boolean;
@@ -124,6 +125,7 @@ function toolResultBody(result: ToolResultMessage, ctx?: MarkdownContext): { hea
 		else if (out?.correct === true) body.push("The learner answered correctly.");
 		else if (out?.correct === false) body.push("The learner answered incorrectly.");
 		else if (typeof out?.text === "string" && out.text.trim()) body.push(`The learner answered in his own words: ${out.text.trim()}`);
+		for (const turn of out?.oralExam?.followUps ?? []) body.push(`**Follow-up question:** ${turn.question}\n\n**Learner answer:** ${turn.answer}`);
 		if (typeof out?.note === "string" && out.note) body.push(`*(his thinking: ${out.note})*`);
 		return { heading, body };
 	}
@@ -165,6 +167,7 @@ function toolResultBody(result: ToolResultMessage, ctx?: MarkdownContext): { hea
 		if (typeof out?.text === "string" && out.text.trim()) body.push(`The learner answered: ${out.text.trim()}`);
 		else if (chosen.length > 0) body.push(`The learner chose: ${chosen.join(", ")}`);
 		else if (out?.dismissed === true) body.push("The learner skipped this question.");
+		for (const turn of out?.oralExam?.followUps ?? []) body.push(`**Follow-up question:** ${turn.question}\n\n**Learner answer:** ${turn.answer}`);
 		if (typeof out?.note === "string" && out.note) body.push(`*(his thinking: ${out.note})*`);
 		return { heading: "Question", body };
 	}

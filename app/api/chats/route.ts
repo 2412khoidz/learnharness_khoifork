@@ -1,5 +1,5 @@
 import { chainsForSelection, formatChainLine } from "@/src/core";
-import { newGraphContextMessage, type GraphContextPick } from "@/src/core";
+import { newGraphContextMessage, ORAL_EXAM_MAX_TOPIC, type GraphContextPick } from "@/src/core";
 import { compactionInFlight, createChat, isTurnRunning, listChats, readSettingsRecord, stores, titleFromPrompt } from "@/src/server";
 import type { ChatListItem } from "@/src/core";
 
@@ -20,7 +20,19 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-	const body = (await req.json().catch(() => ({}))) as { title?: unknown; kind?: unknown; graphContext?: unknown };
+	const body = (await req.json().catch(() => null) ?? {}) as { title?: unknown; kind?: unknown; graphContext?: unknown; oralExamTopic?: unknown; oralExamSourceChatId?: unknown };
+	if (body.oralExamTopic !== undefined) {
+		const topic = typeof body.oralExamTopic === "string" ? body.oralExamTopic.trim() : "";
+		if (!topic || topic.length > ORAL_EXAM_MAX_TOPIC) {
+			return Response.json({ error: "Chủ đề vấn đáp không hợp lệ." }, { status: 400 });
+		}
+		const sourceId = typeof body.oralExamSourceChatId === "string" && /^[A-Za-z0-9_-]+$/.test(body.oralExamSourceChatId) ? body.oralExamSourceChatId : undefined;
+		const source = sourceId ? stores.chatStore.getChat(sourceId) : undefined;
+		if (body.oralExamSourceChatId !== undefined && (!source || source.oralExam)) {
+			return Response.json({ error: "Không tìm thấy phiên học làm nguồn." }, { status: 404 });
+		}
+		return Response.json({ id: stores.chatStore.createOralExam(titleFromPrompt(topic), topic, sourceId).id });
+	}
 	const title = typeof body.title === "string" ? body.title : "";
 	// Practice sessions (owner, 2026-10-04): kind "practice" marks the
 	// record — the practice agent + its tools from turn 1, no extraction.

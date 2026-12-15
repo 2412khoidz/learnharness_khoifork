@@ -16,6 +16,7 @@ import type { ChatStore } from "../core/ports.ts";
 import type { ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import type { LhMessage } from "../core/native-messages.ts";
+import type { OralExamTranscript } from "../core/oral-exam.ts";
 import { activeProblemOf, danglingQuestionOf, userFacingTextOf } from "../core/native-messages.ts";
 import { phaseAt3Lh } from "../core/phases.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
@@ -34,7 +35,7 @@ function chatFile(id: string): string {
  *  phase, busy, pendingQuestion) is already announced by turn-started /
  *  turn-settled, which the sidebar refetches on. Silence here is law,
  *  not oversight. */
-function createChat(title: string, kind?: "practice"): ChatRecord {
+function createChat(title: string, kind?: "practice", oralTopic?: string, sourceChatId?: string): ChatRecord {
 	const now = new Date().toISOString();
 	const record: ChatRecord = {
 		id: `chat_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 8)}`,
@@ -45,11 +46,31 @@ function createChat(title: string, kind?: "practice"): ChatRecord {
 		// Practice sessions carry the marker; teach stays ABSENT (absence
 		// reads as teach — pre-practice records never migrate).
 		...(kind === "practice" ? { kind: "practice" as const } : {}),
+		...(oralTopic ? { oralExam: { topic: oralTopic, revision: 0, entries: [], finished: false, ...(sourceChatId ? { sourceChatId } : {}) } } : {}),
 	};
 	fs.mkdirSync(PATHS.chats, { recursive: true });
 	writeChat(record);
 	emit("chats-changed", {});
 	return { ...record, version: CURRENT_CHAT_VERSION }; // the in-memory twin of what landed on disk
+}
+
+function createOralExam(title: string, topic: string, sourceChatId?: string): ChatRecord {
+	return createChat(title, "practice", topic, sourceChatId);
+}
+
+function saveOralExamTranscript(id: string, startIndex: number, transcript: OralExamTranscript): "saved" | "missing" | "gap" {
+	const record = getChat(id);
+	const prior = record?.oralExam;
+	if (!record || !prior) return "missing";
+	if (prior.revision >= transcript.revision || prior.finished) return "saved";
+	if (startIndex > prior.entries.length) return "gap";
+	const end = startIndex + transcript.entries.length;
+	const entries = [...prior.entries.slice(0, startIndex), ...transcript.entries, ...prior.entries.slice(end)];
+	record.oralExam = { ...prior, ...transcript, entries };
+	record.updatedAt = new Date().toISOString();
+	writeChat(record);
+	if (transcript.finished) emit("chats-changed", {});
+	return "saved";
 }
 
 /** THE WRITE CHOKE POINT (schema-versioning wave, owner 2026-10-10): every
@@ -82,7 +103,7 @@ function getChat(id: string): ChatRecord | null {
 function summaryOf(id: string): ChatSummary | null {
 	const record = getChat(id);
 	if (!record) return null;
-	const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, notes: recordNotes, ...summary } = record;
+	const { messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, notes: recordNotes, oralExam, ...summary } = record;
 	// Per-record isolation (Wave B): a record whose messages fail the
 	// projection (e.g. pre-Wave-B UIMessage-format scratch — the
 	// zero-back-compat wipe makes these "corrupt") must not blank the
@@ -95,7 +116,8 @@ function summaryOf(id: string): ChatSummary | null {
 			...summary,
 			// Normalized kind: absent record field reads as teach.
 			kind: summary.kind ?? "teach",
-			messageCount: messages.length,
+			messageCount: oralExam?.entries.length ?? messages.length,
+			...(oralExam ? { oralExam: true } : {}),
 			// Record-derived status for the session picker: phase from the
 			// transcript's explicit events (probe_done concluded / verdict
 			// accepted — docs/archive/probe-teach-split.md §4), pending question
@@ -329,6 +351,8 @@ function rewindLastUserTurn(id: string): { record: ChatRecord; restoredText: str
 
 export const chatStore: ChatStore = {
 	createChat,
+	createOralExam,
+	saveOralExamTranscript,
 	getChat,
 	listChats,
 	saveMessages,

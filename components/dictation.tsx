@@ -6,7 +6,7 @@ import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { Hint } from "@/components/ui/hint";
 import { deepgramListenUrl, type DictationLanguage } from "@/src/core";
 import { useDictationLanguage } from "@/components/dictation-preference";
-import { setDictationActive } from "@/components/dictation-state";
+import { isOralMicrophoneReserved, setDictationActive } from "@/components/dictation-state";
 import { dispatchFocusedPluginShortcut } from "@/components/plugin-input-focus";
 export { isDictationActive } from "@/components/dictation-state";
 
@@ -532,7 +532,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 
 	const start = useCallback(async (destination?: DictationDestination) => {
 		if (disabledRef.current || phaseRef.current !== "idle") return;
-		if (recordingOwner !== null && recordingOwner !== owner) {
+		if (isOralMicrophoneReserved() || (recordingOwner !== null && recordingOwner !== owner)) {
 			setError(DICTATION_ACTIVE_ELSEWHERE);
 			return;
 		}
