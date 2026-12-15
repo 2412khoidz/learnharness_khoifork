@@ -12,7 +12,7 @@ export interface RecallOverride { id: string; fingerprint: string; verdict?: Rec
 export const recallFingerprint = (draft: Pick<MistakeDraft, "id" | "question" | "yourAnswer" | "correctAnswer" | "answeredAt">) => createHash("sha256").update(JSON.stringify([draft.id, draft.question, draft.yourAnswer, draft.correctAnswer, draft.answeredAt])).digest("hex");
 export function readRecallOverrides(dir = PATHS.data): RecallOverride[] {
 	try {
-		const data: unknown = JSON.parse(fs.readFileSync(path.join(dir, "recall-overrides.json"), "utf8"));
+		const data: unknown = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ dir, "recall-overrides.json"), "utf8"));
 		if (!data || typeof data !== "object" || (data as { version?: unknown }).version !== 1 || !Array.isArray((data as { entries?: unknown }).entries)) throw new Error("Invalid recall override data.");
 		return (data as { entries: RecallOverride[] }).entries;
 	} catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }

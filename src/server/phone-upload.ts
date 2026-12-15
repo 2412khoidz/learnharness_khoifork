@@ -82,7 +82,7 @@ export type PhoneTunnelSpawner = (
 
 function startSshTunnel(port: number, callbacks: TunnelSpawnerCallbacks): { close: () => void } {
 	const child = spawn(
-		"ssh",
+		/* turbopackIgnore: true */ "ssh",
 		[
 			"-o", "StrictHostKeyChecking=no",
 			"-o", `UserKnownHostsFile=${os.devNull}`,
@@ -217,7 +217,7 @@ function startCloudflareTunnel(
 	onPreReadyFailure: (reason?: string) => void,
 ): { close: () => void } {
 	const child = spawn(
-		binaryPath,
+		/* turbopackIgnore: true */ binaryPath,
 		[
 			"tunnel",
 			"--no-autoupdate",
@@ -438,7 +438,7 @@ export function startCloudflareNamedTunnel(options: NamedCloudflareTunnelOptions
 			}
 
 			const spawned = spawn(
-				binaryPath,
+				/* turbopackIgnore: true */ binaryPath,
 				[
 					"tunnel",
 					"--no-autoupdate",

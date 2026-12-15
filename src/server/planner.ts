@@ -161,7 +161,7 @@ export function readPlannerConfig(filePath = defaultPlannerPath()): PlannerConfi
 export function savePlannerConfig(config: PlannerConfig, filePath = defaultPlannerPath()): PlannerConfig {
 	const sanitized = sanitizePlannerConfig(config);
 	writeFileAtomic(filePath, JSON.stringify(sanitized, null, 2));
-	if (path.resolve(filePath) === path.resolve(defaultPlannerPath())) {
+	if (path.resolve(/* turbopackIgnore: true */ filePath) === path.resolve(/* turbopackIgnore: true */ defaultPlannerPath())) {
 		emit("planner-changed", {});
 	}
 	return sanitized;
@@ -200,12 +200,12 @@ function resolveChatsFallback(chatsDir?: string, limit = 14): PlannerSessionSumm
 				updatedAt: c.updatedAt,
 			}));
 		}
-		if (!fs.existsSync(chatsDir)) return [];
+		if (!fs.existsSync(/* turbopackIgnore: true */ chatsDir)) return [];
 		const out: PlannerSessionSummary[] = [];
-		for (const name of fs.readdirSync(chatsDir)) {
+		for (const name of fs.readdirSync(/* turbopackIgnore: true */ chatsDir)) {
 			if (!name.endsWith(".json")) continue;
 			try {
-				const raw = JSON.parse(fs.readFileSync(path.join(chatsDir, name), "utf8")) as Record<string, unknown>;
+				const raw = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ chatsDir, name), "utf8")) as Record<string, unknown>;
 				const id = typeof raw.id === "string" ? raw.id : name.replace(/\.json$/, "");
 				const title = typeof raw.title === "string" ? raw.title : "Untitled";
 				const updatedAt = typeof raw.updatedAt === "string" ? raw.updatedAt : "";
@@ -781,9 +781,9 @@ function collectSessionWorkItemsForSubject(
 
 function readPresenceDaySummary(date: string, dataDir = PATHS.data): PresenceDaySummary | undefined {
 	try {
-		const filePath = path.join(dataDir, "presence-log.json");
-		if (!fs.existsSync(filePath)) return undefined;
-		const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { days?: Record<string, unknown> };
+		const filePath = path.join(/* turbopackIgnore: true */ dataDir, "presence-log.json");
+		if (!fs.existsSync(/* turbopackIgnore: true */ filePath)) return undefined;
+		const parsed = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ filePath, "utf8")) as { days?: Record<string, unknown> };
 		const rawDay = parsed?.days?.[date];
 		if (!rawDay || typeof rawDay !== "object" || Array.isArray(rawDay)) return undefined;
 		const rec = rawDay as Record<string, unknown>;
@@ -1340,7 +1340,7 @@ export function readPlannerSnapshot(opts?: PlannerReadOptions & { chatsDir?: str
 export function syncExamPrepToPlanner(opts?: PlannerReadOptions & { chatsDir?: string; date?: string }): PlannerSnapshotResponse {
 	const snap = readPlannerSnapshot(opts);
 	const filePath = opts?.plannerFile ?? defaultPlannerPath();
-	if (path.resolve(filePath) === path.resolve(defaultPlannerPath())) {
+	if (path.resolve(/* turbopackIgnore: true */ filePath) === path.resolve(/* turbopackIgnore: true */ defaultPlannerPath())) {
 		emit("planner-changed", {});
 	}
 	return snap;
@@ -1940,9 +1940,9 @@ export async function extractPlannerMaterialFile(
 function readChatSafe(chatId: string, chatsDir?: string): ChatRecord | null {
 	try {
 		if (chatsDir) {
-			const filePath = path.join(chatsDir, `${chatId}.json`);
-			if (!fs.existsSync(filePath)) return null;
-			return JSON.parse(fs.readFileSync(filePath, "utf8")) as ChatRecord;
+			const filePath = path.join(/* turbopackIgnore: true */ chatsDir, `${chatId}.json`);
+			if (!fs.existsSync(/* turbopackIgnore: true */ filePath)) return null;
+			return JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ filePath, "utf8")) as ChatRecord;
 		}
 		return stores.chatStore.getChat(chatId) ?? null;
 	} catch {
@@ -3054,13 +3054,13 @@ export function readPlannerLearningCapacityServer(
 	const evidenceDir = path.dirname(opts?.plannerFile ?? defaultPlannerPath());
 	const assessments = new Map<string, { chatId: string; verdict: RecallScanResult["verdict"]; draft?: MistakeDraft; topic?: string; errorType?: string; feedback?: string }>();
 	try {
-		const scan = JSON.parse(fs.readFileSync(path.join(evidenceDir, "recall-scan.json"), "utf8")) as Partial<RecallScanState>;
+		const scan = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ evidenceDir, "recall-scan.json"), "utf8")) as Partial<RecallScanState>;
 		for (const result of Array.isArray(scan.results) ? scan.results : []) {
 			if (result.id && result.draft?.chatId) assessments.set(result.id, { chatId: result.draft.chatId, verdict: result.verdict, draft: result.draft, topic: result.topic, errorType: result.errorType, feedback: result.missing });
 		}
 	} catch { /* optional scan */ }
 	try {
-		const live = JSON.parse(fs.readFileSync(path.join(evidenceDir, "recall-live-grades.json"), "utf8")) as Array<{ result?: RecallScanResult }>;
+		const live = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ evidenceDir, "recall-live-grades.json"), "utf8")) as Array<{ result?: RecallScanResult }>;
 		for (const entry of Array.isArray(live) ? live : []) {
 			const result = entry.result;
 			if (result?.id && result.draft?.chatId) assessments.set(result.id, { chatId: result.draft.chatId, verdict: result.verdict, draft: result.draft, topic: result.topic, errorType: result.errorType, feedback: result.missing });
@@ -3582,7 +3582,7 @@ function graphRowsHash(rows: ReturnType<typeof stores.graphStore.readNodes>): st
 
 /** Refuse to rewrite a partially unreadable ledger, preserving every original line. */
 function readableGraphNodes() {
-	const raw = fs.existsSync(LEDGER_FILES.nodes) ? fs.readFileSync(LEDGER_FILES.nodes, "utf8") : "";
+	const raw = fs.existsSync(/* turbopackIgnore: true */ LEDGER_FILES.nodes) ? fs.readFileSync(/* turbopackIgnore: true */ LEDGER_FILES.nodes, "utf8") : "";
 	const lines = raw.split(/\r?\n/).filter((line) => line.trim());
 	const nodes = stores.graphStore.readNodes();
 	if (lines.length !== nodes.length) throw new Error("Graph ledger contains unreadable records; it cannot be edited safely.");
@@ -3929,9 +3929,9 @@ export async function chatWithPlannerCoachServer(
 	const preferences = opts.plannerFile && !opts.chatsDir ? null : readSettings();
 	const recallContext = (() => {
 		try {
-			const file = path.join(path.dirname(filePath), "recall-scan.json");
-			if (!fs.existsSync(file)) return null;
-			const scan = JSON.parse(fs.readFileSync(file, "utf8")) as RecallScanState;
+			const file = path.join(/* turbopackIgnore: true */ path.dirname(/* turbopackIgnore: true */ filePath), "recall-scan.json");
+			if (!fs.existsSync(/* turbopackIgnore: true */ file)) return null;
+			const scan = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ file, "utf8")) as RecallScanState;
 			if (scan.version !== 1 || !Array.isArray(scan.results)) return null;
 			const counts: Record<string, number> = Object.create(null) as Record<string, number>;
 			for (const result of scan.results) if (["correct", "partial", "wrong", "dont_know", "uncertain"].includes(result.verdict)) counts[result.verdict] = (counts[result.verdict] ?? 0) + 1;

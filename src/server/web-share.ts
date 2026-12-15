@@ -171,7 +171,7 @@ function getGlobalState(): GlobalWebShareState {
 }
 
 function getDefaultConfigFilePath(): string {
-	return path.join(PATHS.data, "web-share-config.json");
+	return path.join(/* turbopackIgnore: true */ PATHS.data, "web-share-config.json");
 }
 
 function defaultStoredConfig(): StoredWebShareConfig {
@@ -204,7 +204,7 @@ function sanitizeTunnelTokenInput(raw: string): string {
 function loadWebShareConfig(configFilePath = getDefaultConfigFilePath()): StoredWebShareConfig {
 	const defaults = defaultStoredConfig();
 	try {
-		const raw = fs.readFileSync(configFilePath, "utf8");
+		const raw = fs.readFileSync(/* turbopackIgnore: true */ configFilePath, "utf8");
 		const parsed = JSON.parse(raw) as Partial<StoredWebShareConfig>;
 		return {
 			tunnelMode: parsed.tunnelMode === "named" ? "named" : "quick",

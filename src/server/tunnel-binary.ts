@@ -82,7 +82,7 @@ export function findInstalledCloudflared(
 
 function extractTgz(archivePath: string, destDir: string): Promise<void> {
 	return new Promise((resolve, reject) => {
-		const child = spawn("tar", ["-xzf", archivePath, "-C", destDir], {
+		const child = spawn(/* turbopackIgnore: true */ "tar", ["-xzf", archivePath, "-C", destDir], {
 			stdio: ["ignore", "ignore", "pipe"],
 			windowsHide: true,
 		});

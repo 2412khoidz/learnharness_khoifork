@@ -23,7 +23,7 @@ export const recallScanEngineOverride: { current?: PiEngine } = {};
 
 function readState(): RecallScanState {
 	try {
-		const state = JSON.parse(fs.readFileSync(file(), "utf8")) as RecallScanState;
+		const state = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ file(), "utf8")) as RecallScanState;
 		if (state.version !== 1 || !Array.isArray(state.results)) return initial();
 		return state;
 	} catch { return initial(); }
@@ -185,9 +185,9 @@ interface LiveGradeAttempt {
 	attemptedAt: string;
 	result?: RecallScanResult;
 }
-const liveFile = () => path.join(PATHS.data, "recall-live-grades.json");
+const liveFile = () => path.join(/* turbopackIgnore: true */ PATHS.data, "recall-live-grades.json");
 function readLiveGrades(): LiveGradeAttempt[] {
-	try { const value = JSON.parse(fs.readFileSync(liveFile(), "utf8")); return Array.isArray(value) ? value : []; }
+	try { const value = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ liveFile(), "utf8")); return Array.isArray(value) ? value : []; }
 	catch { return []; }
 }
 function saveLiveGrades(grades: LiveGradeAttempt[]) {

@@ -3,11 +3,11 @@ import path from "node:path";
 import { PATHS } from "../../config.ts";
 import type { RecallFsrsEvent } from "../core/recall-fsrs.ts";
 
-export const recallFsrsLedgerPath = () => path.join(PATHS.data, "recall-fsrs.json");
+export const recallFsrsLedgerPath = () => path.join(/* turbopackIgnore: true */ PATHS.data, "recall-fsrs.json");
 
 export function readRecallFsrsEvents(file = recallFsrsLedgerPath()): RecallFsrsEvent[] {
 	let raw: string;
-	try { raw = fs.readFileSync(file, "utf8"); } catch (error) {
+	try { raw = fs.readFileSync(/* turbopackIgnore: true */ file, "utf8"); } catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 		throw error;
 	}

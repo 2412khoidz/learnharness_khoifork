@@ -24,9 +24,9 @@ const answerRevision = (result: RecallScanResult) => revisionOf([result.id, resu
 const assessmentRevision = (result: RecallScanResult, override: ReturnType<typeof readRecallOverrides>[number] | undefined) => override?.verdict && override.fingerprint === recallFingerprint(result.draft) ? revisionOf([answerRevision(result), override.verdict]) : answerRevision(result);
 
 interface MappingSuggestion { answerId: string; answerRevision: string; nodeId: string; nodeRevision: string; reason: string; model: string }
-const suggestionsFile = () => path.join(PATHS.data, "recall-mapping-suggestions.json");
+const suggestionsFile = () => path.join(/* turbopackIgnore: true */ PATHS.data, "recall-mapping-suggestions.json");
 function readSuggestions(): MappingSuggestion[] {
-	try { const value: unknown = JSON.parse(fs.readFileSync(suggestionsFile(), "utf8")); if (!value || typeof value !== "object" || (value as { version?: unknown }).version !== 1 || !Array.isArray((value as { items?: unknown }).items)) throw new Error("Invalid saved mapping suggestions."); return (value as { items: MappingSuggestion[] }).items; }
+	try { const value: unknown = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ suggestionsFile(), "utf8")); if (!value || typeof value !== "object" || (value as { version?: unknown }).version !== 1 || !Array.isArray((value as { items?: unknown }).items)) throw new Error("Invalid saved mapping suggestions."); return (value as { items: MappingSuggestion[] }).items; }
 	catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
 }
 
@@ -47,8 +47,8 @@ function assessments(): RecallScanResult[] {
 
 function reviewedFlashcardIds(): Set<string> {
 	try {
-		const file = path.join(PATHS.data, "core-plugin-data", "flashcards", "flashcards.json");
-		const snapshot = JSON.parse(fs.readFileSync(file, "utf8")) as { propositions?: Record<string, { schedule?: { reps?: number } }> };
+		const file = path.join(/* turbopackIgnore: true */ PATHS.data, "core-plugin-data", "flashcards", "flashcards.json");
+		const snapshot = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ file, "utf8")) as { propositions?: Record<string, { schedule?: { reps?: number } }> };
 		return new Set(Object.entries(snapshot.propositions ?? {}).filter(([, item]) => (item.schedule?.reps ?? 0) > 0).map(([id]) => id));
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Set();

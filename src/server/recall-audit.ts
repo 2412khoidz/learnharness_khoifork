@@ -16,9 +16,9 @@ type Candidate = ReturnType<typeof recallAuditCandidates>[number];
 type Result = { id: string; fingerprint: string; proposal: RecallScanResult; originalVerdict: string | null; originalSource: string; originalFeedback: string; originalAssessment?: Pick<RecallScanResult, "strengths" | "missing" | "correction" | "evidence">; originalMistake?: ReturnType<typeof readMistakes>[number]; mistakeExists: boolean; model: string; assessedAt: string; applied?: boolean };
 type Review = { id: string; before: RecallOverride | null; after: RecallOverride; removedMistake?: ReturnType<typeof readMistakes>[number]; dismissalBefore?: MistakeDismissal | null; dismissalAfter?: MistakeDismissal };
 interface AuditRun { id: string; createdAt: string; model: string; role?: ModelRole; status: "running" | "paused" | "complete" | "error"; items: Array<{ id: string; fingerprint: string }>; results: Result[]; reviews: Array<{ id: string; at: string; entries: Review[]; undoneAt?: string; pending?: boolean }>; usage: { input: number; output: number; calls: number }; skipped?: Array<{ id: string; reason: string }>; error?: string }
-const file = () => path.join(PATHS.data, "recall-audits.json");
+const file = () => path.join(/* turbopackIgnore: true */ PATHS.data, "recall-audits.json");
 function read(): AuditRun[] {
- try { const data: unknown = JSON.parse(fs.readFileSync(file(), "utf8")); if (!data || typeof data !== "object" || (data as { version?: number }).version !== 1 || !Array.isArray((data as { runs?: unknown }).runs)) throw new Error("Invalid audit data."); return (data as { runs: AuditRun[] }).runs; }
+ try { const data: unknown = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ file(), "utf8")); if (!data || typeof data !== "object" || (data as { version?: number }).version !== 1 || !Array.isArray((data as { runs?: unknown }).runs)) throw new Error("Invalid audit data."); return (data as { runs: AuditRun[] }).runs; }
  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
 }
 function write(runs: AuditRun[]) { fs.mkdirSync(PATHS.data, { recursive: true }); writeFileAtomicSync(file(), JSON.stringify({ version: 1, runs }), { allowInPlaceFallback: true }); }

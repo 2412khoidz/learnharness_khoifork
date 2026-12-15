@@ -269,7 +269,7 @@ function readRecentSessions(chatsDir = PATHS.chats, limit = 10): MobileCompanion
 		// Read up to 24 newest files so archived records don't starve the active list.
 		for (const entry of fileEntries.slice(0, 24)) {
 			try {
-				const raw = fs.readFileSync(path.join(/* turbopackIgnore: true */ chatsDir, entry.file), "utf8");
+				const raw = fs.readFileSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ chatsDir, entry.file), "utf8");
 				const record = JSON.parse(raw) as ChatRecord;
 				if (!record || typeof record !== "object" || !Array.isArray(record.messages)) continue;
 				if (record.archived) continue;
@@ -314,7 +314,7 @@ export function buildMobileCompanionPlannerView(opts: MobileCompanionOptions = {
 	const now = opts.now ?? Date.now();
 	const resolvedPlannerFile =
 		opts.plannerFile ??
-		(opts.examPrepFile ? path.join(path.dirname(opts.examPrepFile), "planner.json") : undefined);
+		(opts.examPrepFile ? path.join(/* turbopackIgnore: true */ path.dirname(opts.examPrepFile), "planner.json") : undefined);
 	const snap = readPlannerSnapshot({
 		plannerFile: resolvedPlannerFile,
 		examPrepFile: opts.examPrepFile,
@@ -402,7 +402,7 @@ export async function updateMobileCompanionPlannerCheckIn(
 ): Promise<{ ok: boolean; planner: MobileCompanionPlannerView }> {
 	const resolvedPlannerFile =
 		opts.plannerFile ??
-		(opts.examPrepFile ? path.join(path.dirname(opts.examPrepFile), "planner.json") : undefined);
+		(opts.examPrepFile ? path.join(/* turbopackIgnore: true */ path.dirname(opts.examPrepFile), "planner.json") : undefined);
 	const plannerOpts = {
 		plannerFile: resolvedPlannerFile,
 		examPrepFile: opts.examPrepFile,
@@ -698,7 +698,7 @@ function resolveChatJsonPath(chatsDir: string, chatId: string): string {
 
 function readChatRecord(chatsDir: string, chatId: string): ChatRecord {
 	const file = resolveChatJsonPath(chatsDir, chatId);
-	if (!fs.existsSync(file)) {
+	if (!fs.existsSync(/* turbopackIgnore: true */ file)) {
 		throw new MobileCompanionError("Session not found", 404);
 	}
 	try {
