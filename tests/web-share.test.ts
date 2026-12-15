@@ -47,16 +47,20 @@ function nextConfigPath(): string {
 function rawHttpGet(
 	port: number,
 	reqPath: string,
-	headers: Record<string, string>,
+	headers: Record<string, string> = {},
 ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
 	return new Promise((resolve, reject) => {
 		const req = http.request(
 			{
+				agent: false,
 				hostname: "127.0.0.1",
 				port,
 				method: "GET",
 				path: reqPath,
-				headers,
+				headers: {
+					...headers,
+					connection: "close",
+				},
 			},
 			(res) => {
 				const chunks: Buffer[] = [];
@@ -428,10 +432,11 @@ it("persists Named Tunnel config securely without token leakage, binds fixed por
 	assert.equal(first.tunnelMode, "named");
 	assert.equal(first.shareUrl, `https://study.example.com/__share/${encodeURIComponent(first.token!)}`);
 
-	const pairRes = await fetch(`http://127.0.0.1:${fixedPort}/__share/${encodeURIComponent(first.token!)}`, {
-		redirect: "manual",
-	});
-	const bookmarkCookie = (pairRes.headers.get("set-cookie") ?? "").split(";")[0]!;
+	const pairRes = await rawHttpGet(fixedPort, `/__share/${encodeURIComponent(first.token!)}`);
+	const setCookieHeader = Array.isArray(pairRes.headers["set-cookie"])
+		? pairRes.headers["set-cookie"][0]
+		: pairRes.headers["set-cookie"];
+	const bookmarkCookie = (setCookieHeader ?? "").split(";")[0]!;
 
 	// Simulate tunnel dropping due to weak 5G/Wi-Fi and verify supervised auto-reconnect
 	latestCb!.onError("5G connection dropped");
@@ -451,9 +456,7 @@ it("persists Named Tunnel config securely without token leakage, binds fixed por
 		tunnelSpawner: spawner,
 	});
 	assert.equal(restarted.token, first.token);
-	const afterRestartHome = await fetch(`http://127.0.0.1:${fixedPort}/`, {
-		headers: { cookie: bookmarkCookie },
-	});
+	const afterRestartHome = await rawHttpGet(fixedPort, "/", { cookie: bookmarkCookie });
 	assert.equal(afterRestartHome.status, 200);
 
 	// Active Mobile Companion session reuses Named Tunnel and /p/<token>/ping routes through Web Share proxy cleanly
@@ -465,12 +468,12 @@ it("persists Named Tunnel config securely without token leakage, binds fixed por
 		assert.equal(phoneSession.tunnelStatus, "ready");
 		assert.equal(phoneSession.tunnelUrl, "https://study.example.com");
 
-		const pingRes = await fetch(`http://127.0.0.1:${fixedPort}/p/${encodeURIComponent(phoneSession.token)}/ping`);
+		const pingRes = await rawHttpGet(fixedPort, `/p/${encodeURIComponent(phoneSession.token)}/ping`);
 		assert.equal(pingRes.status, 200);
-		assert.equal(await pingRes.text(), "ok");
+		assert.equal(pingRes.body.toString("utf8"), "ok");
 
 		const hitsBeforeBadPhone = upstreamHitCount;
-		const badPhoneRes = await fetch(`http://127.0.0.1:${fixedPort}/p/invalid-phone-token/ping`);
+		const badPhoneRes = await rawHttpGet(fixedPort, "/p/invalid-phone-token/ping");
 		assert.equal(badPhoneRes.status, 404);
 		assert.equal(upstreamHitCount, hitsBeforeBadPhone, "invalid /p/* must never hit Next.js upstream");
 	} finally {
@@ -485,9 +488,7 @@ it("persists Named Tunnel config securely without token leakage, binds fixed por
 		tunnelSpawner: spawner,
 	});
 	assert.notEqual(rotated.token, first.token);
-	const revokedHome = await fetch(`http://127.0.0.1:${fixedPort}/`, {
-		headers: { cookie: bookmarkCookie },
-	});
+	const revokedHome = await rawHttpGet(fixedPort, "/", { cookie: bookmarkCookie });
 	assert.equal(revokedHome.status, 403);
 
 	await closeWebShareSession();
