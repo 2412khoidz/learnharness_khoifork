@@ -48,3 +48,70 @@ test("malformed declarations and token-changing primitives are left for honest T
     assert.equal(prepareTexSource(source), source);
   }
 });
+
+test("Vietnamese and math Unicode symbols normalize for OT1 TeX while keeping lines and comments intact", () => {
+  const source = [
+    "% Đỉnh dễ sót",
+    String.raw`\usepackage{tikz}`,
+    String.raw`\begin{document}`,
+    String.raw`\begin{tikzpicture}`,
+    String.raw`\node at (8,6) {$\mathbf{(8,6)}$ (dễ sót)};`,
+    String.raw`\node at (0,0) {Đỉnh khả thi · x₁ ≤ 14, α → ∞, 2²};`,
+    String.raw`\end{tikzpicture}`,
+    String.raw`\end{document}`,
+  ].join("\n");
+  const prepared = prepareTexSource(source);
+  assert.equal(prepared.split("\n").length, source.split("\n").length);
+  assert.ok(prepared.startsWith("% Đỉnh dễ sót\n"));
+  assert.ok(prepared.includes("(de sot)"));
+  assert.ok(prepared.includes("Dinh kha thi"));
+  assert.ok(prepared.includes(String.raw`\ensuremath{\le}`));
+  assert.ok(prepared.includes(String.raw`\ensuremath{\alpha}`));
+  assert.ok(prepared.includes(String.raw`\ensuremath{\to}`));
+  assert.ok(prepared.includes(String.raw`\ensuremath{\infty}`));
+  assert.ok(prepared.includes(String.raw`\ensuremath{_1}`));
+  assert.ok(prepared.includes(String.raw`\ensuremath{^2}`));
+});
+
+test("compiles the linear-programming TikZ diagram containing Vietnamese and Unicode labels to SVG", async () => {
+  const source = String.raw`\usepackage{tikz}
+\usepackage{amsmath}
+\begin{document}
+\begin{tikzpicture}[xscale=0.36, yscale=0.46, >=stealth]
+  % Feasible region
+  \fill[blue!12] (0,0) -- (14,0) -- (14,2) -- (8,6) -- (0,8) -- cycle;
+  % Axes
+  \draw[->] (-0.8,0) -- (19.5,0) node[right] {$x_1$};
+  \draw[->] (0,-0.8) -- (0,11.5) node[above] {$x_2$};
+  % Constraint lines
+  \draw[thick, blue!70!black] (0,8) -- (18,3.5) node[right, font=\footnotesize] {$x_1+4x_2=32$};
+  \draw[thick, teal!75!black] (2,10) -- (17,0) node[below, font=\footnotesize] {$2x_1+3x_2=34$};
+  \draw[thick, orange!85!black] (14,0) -- (14,10.2) node[above, font=\footnotesize] {$x_1=14$};
+  % Polygon boundary
+  \draw[very thick, blue!80!black] (0,0) -- (14,0) -- (14,2) -- (8,6) -- (0,8) -- cycle;
+  % Vertices
+  \foreach \x/\y/\pos/\lbl in {
+    0/0/below left/{$(0,0)$},
+    14/0/below/{$(14,0)$},
+    14/2/right/{$(14,2)$},
+    0/8/left/{$(0,8)$}
+  }{
+    \fill[blue!80!black] (\x,\y) circle (4.5pt);
+    \node[\pos, font=\footnotesize] at (\x,\y) {\lbl};
+  }
+  % Highlight missed vertex (8,6)
+  \fill[red!80!black] (8,6) circle (5.5pt);
+  \node[above right, red!80!black, font=\footnotesize] at (8,6) {$\mathbf{(8,6)}$ (dễ sót)};
+\end{tikzpicture}
+\end{document}`;
+  const tikz = (await import("isomorphic-tikzjax")) as unknown as {
+    NodeResourceLoader: new () => unknown;
+    tex(src: string, options: { showConsole: boolean }, loader: unknown): Promise<Uint8Array>;
+    dvi2svg(dvi: Uint8Array, options: { disableSanitize: boolean; embedFontCss: boolean }): Promise<string>;
+  };
+  const loader = new tikz.NodeResourceLoader();
+  const dvi = await tikz.tex(prepareTexSource(source), { showConsole: false }, loader);
+  const svg = await tikz.dvi2svg(dvi, { disableSanitize: true, embedFontCss: false });
+  assert.ok(svg.includes("<svg"));
+  assert.ok(svg.length > 500);
+});
