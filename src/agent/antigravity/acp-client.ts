@@ -114,7 +114,7 @@ export class AcpClient {
 		if (!this.closed) this.write({ jsonrpc: "2.0", method, params });
 	}
 
-	close(): void { this.handleClose(null); }
+	close(): void { this.handleClose(null, process.platform === "win32" && typeof this.child.pid === "number"); }
 
 	/** Only use when agentCapabilities.sessionCapabilities.close was
 	 * advertised. A clean JSON-RPC acknowledgement precedes writer retirement. */
@@ -154,7 +154,17 @@ export class AcpClient {
 			}
 			return this.exited && this.groupAbsent();
 		};
-		if (await wait(2_000)) return true;
+		// On Windows, immediate TerminateProcess (SIGTERM) leaves child/cwd handles
+		// locked past the scratch-dir cleanup budget. Give real agy.exe processes a
+		// stdin-EOF grace window (~1.8s; observed ~0.9-1.1s) to exit cleanly before
+		// escalating, while pidless test stubs still retire immediately.
+		if (process.platform === "win32" && typeof this.child.pid === "number") {
+			if (await wait(1_800)) return true;
+			this.signalProcess("SIGTERM");
+			if (await wait(1_200)) return true;
+		} else {
+			if (await wait(2_000)) return true;
+		}
 		this.signalProcess("SIGKILL");
 		return wait(2_000);
 	}
@@ -211,13 +221,13 @@ export class AcpClient {
 		}
 	}
 
-	private handleClose(error: Error | null): void {
+	private handleClose(error: Error | null, deferTerm = false): void {
 		if (this.closed) return;
 		this.closed = true;
 		if (this.permissionDiagnostics) agyDiagnostic("acp.permissions", this.permissionDiagnostics);
 		this.rl.close();
 		try { this.child.stdin.end(); } catch { /* already closed */ }
-		this.signalProcess("SIGTERM");
+		if (!deferTerm) this.signalProcess("SIGTERM");
 		for (const entry of this.pending.values()) entry.reject(error ?? new Error("agy acp connection closed"));
 		for (const listener of this.closeListeners) listener(error);
 		this.closeListeners.clear();

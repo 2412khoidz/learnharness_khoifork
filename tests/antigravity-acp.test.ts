@@ -233,3 +233,34 @@ test("runVisualMaker routes Antigravity provider through ACP MCP tools instead o
 	assert.equal(result.notes, "Verified circle diagram.");
 	assert.equal(renderCalls, 1);
 });
+
+test("AcpClient ends stdin to allow graceful exit before forceful kill on closeAndWait", async () => {
+	const stdin = new PassThrough();
+	const stdout = new PassThrough();
+	const stderr = new PassThrough();
+	const kills: Array<string | number | undefined> = [];
+	let stdinEnded = false;
+	const child = Object.assign(new EventEmitter(), {
+		pid: 12345,
+		stdin,
+		stdout,
+		stderr,
+		kill: (sig?: string | number) => {
+			kills.push(sig);
+			return true;
+		},
+	}) as unknown as ChildProcessWithoutNullStreams;
+
+	stdin.once("finish", () => {
+		stdinEnded = true;
+		queueMicrotask(() => child.emit("close", 0, null));
+	});
+
+	const client = new AcpClient(child);
+	const retired = await client.closeAndWait();
+	assert.equal(retired, true);
+	assert.equal(stdinEnded, true);
+	if (process.platform === "win32") {
+		assert.deepEqual(kills, [], "Windows should let child exit on stdin EOF without immediate TerminateProcess");
+	}
+});

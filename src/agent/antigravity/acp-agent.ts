@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
+import { lstat, mkdir, readdir, rm, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -747,10 +747,23 @@ export function createAcpFrontendAgent(base: Agent, onUsageOrOpts?: ((usage: Ass
 			let mutationStarted = false;
 			const openSession = async (target?: AntigravityResumeReference): Promise<LiveAcpChatSession> => {
 				if (chatId && (await retiringSessions.get(chatId) === false || liveChatSessions.has(chatId))) throw new Error("The previous Antigravity process did not stop; its session cannot be safely resumed");
+				const alreadyExistsError = () =>
+					new Error(`Antigravity's temporary working folder already exists (${basename(tempDir)}). Quit LearnHarness and stop any running Antigravity CLI sessions. In your system's temporary directory, remove that folder only if it is empty, then reopen LearnHarness and retry.`);
 				try { await mkdir(tempDir, { mode: 0o700 }); }
 				catch (error) {
 					if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
-					throw new Error(`Antigravity's temporary working folder already exists (${basename(tempDir)}). Quit LearnHarness and stop any running Antigravity CLI sessions. In your system's temporary directory, remove that folder only if it is empty, then reopen LearnHarness and retry.`);
+					let recovered = false;
+					try {
+						const stat = await lstat(tempDir);
+						if (!stat.isSymbolicLink() && stat.isDirectory() && (await readdir(tempDir)).length === 0) {
+							await rmdir(tempDir);
+							await mkdir(tempDir, { mode: 0o700 });
+							recovered = true;
+						}
+					} catch {
+						// Fail closed if occupied, locked by another process, or a symlink.
+					}
+					if (!recovered) throw alreadyExistsError();
 				}
 				let client: AcpClient | undefined;
 				let mcp: DirectMcpServer | null = null;
@@ -766,7 +779,7 @@ export function createAcpFrontendAgent(base: Agent, onUsageOrOpts?: ((usage: Ass
 							// on Windows. Retry only removal of the directory we created,
 							// never acquisition of a leftover. A cleanup error does not
 							// undo a successfully settled response or its native reference.
-							try { await rm(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+							try { await rm(tempDir, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 }); }
 							catch (error) {
 								const code = (error as NodeJS.ErrnoException)?.code;
 								agyDiagnostic("acp.scratch_cleanup_failed", { code: typeof code === "string" && /^E[A-Z0-9]{2,19}$/.test(code) ? code : null });

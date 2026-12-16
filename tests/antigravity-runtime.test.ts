@@ -163,6 +163,35 @@ for (const transient of [true, false]) test(`native scratch cleanup ${transient 
 	}
 });
 
+test("native scratch cleanup automatically recovers an empty leftover folder while still refusing occupied folders", { timeout: 5000 }, async () => {
+	const fixture = fakeAgy((message, respond, update) => {
+		if (message.method === "session/resume") respond({ sessionId: "native-session", ...offer });
+		if (message.method === "session/prompt") { update(text("Recovered empty scratch")); respond({ stopReason: "end_turn" }); }
+	});
+	const chatId = `scratch-empty-recover-${randomUUID()}`;
+	try {
+		const options = { chatId, runAcp: fixture.run };
+		const first = agent(options);
+		await first.prompt("first question");
+		const saved = transcript(first.state.messages);
+		const reference = commitLiveAcpSession(chatId, saved);
+		assert(reference);
+		const cwd = fixture.workdirs[0]!;
+		assert.equal(existsSync(cwd), false);
+
+		// Simulate an abandoned empty temporary directory left behind after an OS lock timeout.
+		await fsPromises.mkdir(cwd, { recursive: true });
+		const second = agent({ ...options, resume: reference }, [...saved, user("follow-up")]);
+		await second.continue();
+		const reply = second.state.messages.at(-1);
+		assert(reply?.role === "assistant" && reply.stopReason === "stop", "empty leftover dir must self-heal");
+		assert.equal(existsSync(cwd), false);
+	} finally {
+		await closeLiveAcpSession(chatId);
+		await Promise.all(fixture.workdirs.map(cwd => rm(cwd, { force: true, recursive: true })));
+	}
+});
+
 for (const [label, setting, currentValue, requested] of [
 	["permission mode", "mode", "yolo", "default"],
 	["thinking level", "effort", "high", "off"],
