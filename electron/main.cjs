@@ -38,7 +38,7 @@ const { repointDesktopEntries } = require("./desktop-entry.cjs");
 const { registerUIPreferences } = require("./ui-preferences.cjs");
 const { openWebSubscriptionBrowser } = require("./web-subscription-browser.cjs");
 const { randomBytes } = require("node:crypto");
-const { spawn } = require("node:child_process");
+const { execFileSync, spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
@@ -164,6 +164,7 @@ let subscriptionChild = null;
 let desktopAPISecret = null;
 let presenceTracker = null;
 let reopenWindow = null;
+let tailscaleClaimsDataDir = null;
 const trustedAppWindows = new Set();
 
 // A GUI shell must never die to a stray exception (EPIPE dialogs, a race
@@ -285,7 +286,45 @@ function waitUntilUp(url, tries = 150) {
 	});
 }
 
+function cleanupClaimedTailscaleFunnels() {
+	if (!tailscaleClaimsDataDir) return;
+	const claimsPath = path.join(tailscaleClaimsDataDir, "tailscale-funnel-claims.json");
+	if (!fs.existsSync(claimsPath)) return;
+	try {
+		const parsed = JSON.parse(fs.readFileSync(claimsPath, "utf8"));
+		const claims = Array.isArray(parsed?.claims) ? parsed.claims : [];
+		const candidates = process.platform === "win32"
+			? [
+					path.join(process.env.ProgramFiles || "C:\\Program Files", "Tailscale", "tailscale.exe"),
+					path.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Tailscale", "tailscale.exe"),
+					"tailscale.exe",
+				]
+			: process.platform === "darwin"
+				? ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "tailscale"]
+				: ["tailscale"];
+		const binary = candidates.find((c) => {
+			if (!path.isAbsolute(c)) return true;
+			try { return fs.statSync(c).isFile(); } catch { return false; }
+		});
+		if (binary) {
+			for (const claim of claims) {
+				if (Number.isInteger(claim?.httpsPort)) {
+					try {
+						execFileSync(binary, ["funnel", `--https=${claim.httpsPort}`, "off"], {
+							timeout: 1500, stdio: "ignore", windowsHide: true,
+						});
+					} catch { /* best-effort shutdown cleanup */ }
+				}
+			}
+		}
+		fs.unlinkSync(claimsPath);
+	} catch {
+		// best-effort shutdown cleanup
+	}
+}
+
 function killServer() {
+	cleanupClaimedTailscaleFunnels();
 	chatgpt?.close();
 	subscriptions?.close();
 	if (!serverProcess) return;
@@ -714,6 +753,7 @@ async function main() {
 		devUrl: process.env.LH_DEV_URL, env: process.env,
 		packagedDataDir: DATA_DIR(), repoRoot: path.join(__dirname, ".."),
 	});
+	tailscaleClaimsDataDir = dataDir;
 	appearance = readAppearance(dataDir);
 	presenceTracker = createPresenceTracker({ dataDir, powerMonitor });
 	nativeTheme.themeSource = themeSourceFor(appearance.mode);

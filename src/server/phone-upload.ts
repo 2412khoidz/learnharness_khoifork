@@ -32,15 +32,19 @@ import {
 } from "./phone-companion.ts";
 import { buildMobileHtml, resolveMobileAsset } from "./phone-mobile-ui.ts";
 import { sendCompressedPayload } from "./http-compression.ts";
+import { startTailscaleFunnelTunnel } from "./tailscale-tunnel.ts";
 import { ensureCloudflaredBinary, probeTunnelUrl, waitForTunnelReadiness } from "./tunnel-binary.ts";
 
 const SESSION_TTL_MS = 60 * 60 * 1000;
 const TUNNEL_IDLE_TTL_MS = 60 * 60 * 1000;
 const STANDBY_HEALTH_RECHECK_MS = 10_000;
-const STANDBY_LHR_RECHECK_MS = 4_000;
+const STANDBY_LHR_RECHECK_MS = 15_000;
 const CF_RATE_LIMIT_COOLDOWN_MS = 3 * 60 * 1000;
-const SSH_TUNNEL_STARTUP_TIMEOUT_MS = 20_000;
-const CF_TUNNEL_STARTUP_TIMEOUT_MS = 28_000;
+const CF_DEGRADED_COOLDOWN_MS = 10 * 60 * 1000;
+const CF_PARALLEL_SSH_HEADSTART_MS = 9_000;
+const SSH_TUNNEL_STARTUP_TIMEOUT_MS = 25_000;
+const CF_TUNNEL_STARTUP_TIMEOUT_MS = 20_000;
+const CF_TUNNEL_READINESS_TIMEOUT_MS = 15_000;
 const CF_TUNNEL_MAX_ATTEMPTS = 2;
 const CF_TUNNEL_RETRY_DELAY_MS = 1_500;
 const ANSI_CSI_RE = new RegExp("\\x1b\\[[0-9;]*[A-Za-z]", "g");
@@ -51,6 +55,7 @@ const CF_RATE_LIMIT_RE = /\b429\b|too many requests|tunnelstore request failed/i
 export type NamedTunnelProvider = () => { url: string } | null;
 
 let cfQuickRateLimitedUntil = 0;
+let cfQuickDegradedUntil = 0;
 let namedTunnelProvider: NamedTunnelProvider | null = null;
 
 /** Register a provider (e.g. Web Share Named Tunnel) that Mobile Companion can reuse to bypass Quick Tunnel 429 limits. */
@@ -58,9 +63,10 @@ export function registerNamedTunnelProvider(provider: NamedTunnelProvider | null
 	namedTunnelProvider = provider;
 }
 
-/** Test hook to clear cached Cloudflare 429 cooldown state. */
+/** Test hook to clear cached Cloudflare cooldown state. */
 export function resetCloudflareQuickCooldownForTests(): void {
 	cfQuickRateLimitedUntil = 0;
+	cfQuickDegradedUntil = 0;
 }
 
 /** Extract the latest `*.lhr.life` URL emitted by `localhost.run` (handles periodic domain rotation). */
@@ -85,7 +91,10 @@ export interface DefaultPhoneTunnelSpawnerDeps {
 	spawnFn?: typeof spawn;
 	ensureBinaryFn?: () => Promise<string | null>;
 	waitForReadinessFn?: typeof waitForTunnelReadiness;
+	tryTailscaleFunnelFn?: typeof startTailscaleFunnelTunnel | null;
 	cfStartupTimeoutMs?: number;
+	cfReadinessTimeoutMs?: number;
+	cfParallelSshHeadstartMs?: number;
 	sshStartupTimeoutMs?: number;
 	sshReadinessTimeoutMs?: number;
 	cfRetryDelayMs?: number;
@@ -99,7 +108,7 @@ function startSshTunnel(
 	const spawnFn = deps?.spawnFn ?? spawn;
 	const waitFn = deps?.waitForReadinessFn ?? waitForTunnelReadiness;
 	const startupTimeoutMs = deps?.sshStartupTimeoutMs ?? SSH_TUNNEL_STARTUP_TIMEOUT_MS;
-	const readinessTimeoutMs = deps?.sshReadinessTimeoutMs ?? 18_000;
+	const readinessTimeoutMs = deps?.sshReadinessTimeoutMs ?? 20_000;
 	const child = spawnFn(
 		/* turbopackIgnore: true */ "ssh",
 		[
@@ -242,6 +251,7 @@ function startCloudflareTunnel(
 	const spawnFn = deps?.spawnFn ?? spawn;
 	const waitFn = deps?.waitForReadinessFn ?? waitForTunnelReadiness;
 	const startupTimeoutMs = deps?.cfStartupTimeoutMs ?? CF_TUNNEL_STARTUP_TIMEOUT_MS;
+	const readinessTimeoutMs = deps?.cfReadinessTimeoutMs ?? CF_TUNNEL_READINESS_TIMEOUT_MS;
 	const child = spawnFn(
 		/* turbopackIgnore: true */ binaryPath,
 		[
@@ -293,7 +303,7 @@ function startCloudflareTunnel(
 		verifying = true;
 		clearTimeout(timer);
 		const candidateUrl = tunnelUrl;
-		void waitFn(candidateUrl, callbacks.pingPath || "/", () => closed || settled).then((live) => {
+		void waitFn(candidateUrl, callbacks.pingPath || "/", () => closed || settled, readinessTimeoutMs).then((live) => {
 			if (closed || settled) return;
 			if (live) {
 				settled = true;
@@ -357,85 +367,243 @@ export function defaultPhoneTunnelSpawner(
 	deps?: DefaultPhoneTunnelSpawnerDeps,
 ): { close: () => void } {
 	let closed = false;
-	let activeHandle: { close: () => void } | null = null;
+	let winnerSelected = false;
+	let tsHandle: { close: () => void } | null = null;
+	let cfHandle: { close: () => void } | null = null;
+	let sshHandle: { close: () => void } | null = null;
 	let retryTimer: ReturnType<typeof setTimeout> | null = null;
+	let raceTimer: ReturnType<typeof setTimeout> | null = null;
 	let lastCfError: string | undefined;
+	let sshFailureMessage: string | null = null;
+	let sshAttempted = false;
 	const ensureBinaryFn = deps?.ensureBinaryFn ?? ensureCloudflaredBinary;
 	const retryDelayMs = deps?.cfRetryDelayMs ?? CF_TUNNEL_RETRY_DELAY_MS;
+	const parallelHeadstartMs = deps?.cfParallelSshHeadstartMs ?? CF_PARALLEL_SSH_HEADSTART_MS;
+	const trackSharedCooldown = !deps?.spawnFn && !deps?.waitForReadinessFn && !deps?.ensureBinaryFn;
+	const tryTailscaleFn =
+		deps?.tryTailscaleFunnelFn !== undefined
+			? deps.tryTailscaleFunnelFn
+			: process.env.NODE_ENV !== "test" && !deps?.spawnFn && !deps?.waitForReadinessFn && !deps?.ensureBinaryFn
+				? startTailscaleFunnelTunnel
+				: null;
+
+	const clearTimers = () => {
+		if (retryTimer) {
+			clearTimeout(retryTimer);
+			retryTimer = null;
+		}
+		if (raceTimer) {
+			clearTimeout(raceTimer);
+			raceTimer = null;
+		}
+	};
+
+	const closeHandle = (handle: { close: () => void } | null) => {
+		if (!handle) return;
+		try {
+			handle.close();
+		} catch {
+			// ignore close errors
+		}
+	};
+
+	const reportCombinedFailure = (sshMessage: string) => {
+		const combined =
+			lastCfError && !sshMessage.includes(lastCfError)
+				? `${sshMessage} — Cloudflare: ${lastCfError}`
+				: sshMessage;
+		callbacks.onError(combined);
+	};
 
 	const startFallback = () => {
-		if (closed) return;
-		activeHandle = startSshTunnel(port, {
-			...callbacks,
+		if (closed || sshHandle || winnerSelected) return;
+		if (sshAttempted) {
+			if (sshFailureMessage) reportCombinedFailure(sshFailureMessage);
+			return;
+		}
+		sshAttempted = true;
+		const handle = startSshTunnel(port, {
+			pingPath: callbacks.pingPath,
+			onReady: (url) => {
+				if (closed) return;
+				if (!winnerSelected) {
+					winnerSelected = true;
+					clearTimers();
+					if (cfHandle) {
+						const losingCf = cfHandle;
+						cfHandle = null;
+						closeHandle(losingCf);
+						if (trackSharedCooldown) {
+							cfQuickDegradedUntil = Date.now() + CF_DEGRADED_COOLDOWN_MS;
+						}
+					}
+				} else if (sshHandle !== handle) {
+					return;
+				}
+				callbacks.onReady(url);
+			},
 			onError: (sshMessage) => {
-				const combined =
-					lastCfError && !sshMessage.includes(lastCfError)
-						? `${sshMessage} — Cloudflare: ${lastCfError}`
-						: sshMessage;
-				callbacks.onError(combined);
+				if (closed || sshHandle !== handle) return;
+				sshHandle = null;
+				if (winnerSelected) {
+					callbacks.onError(sshMessage);
+					return;
+				}
+				sshFailureMessage = sshMessage;
+				// Wait if Cloudflare is still racing; only report terminal error once both have failed.
+				if (cfHandle || retryTimer) return;
+				reportCombinedFailure(sshMessage);
 			},
 		}, deps);
+		sshHandle = handle;
 	};
 
 	const launchCloudflareAttempt = (binaryPath: string, attempt: number) => {
-		if (closed) return;
+		if (closed || winnerSelected) return;
 		const startedAt = Date.now();
-		activeHandle = startCloudflareTunnel(port, binaryPath, callbacks, (reason) => {
-			if (closed) return;
-			activeHandle = null;
-			if (reason) lastCfError = reason;
-			if (reason && CF_RATE_LIMIT_RE.test(reason)) {
-				cfQuickRateLimitedUntil = Date.now() + CF_RATE_LIMIT_COOLDOWN_MS;
-				startFallback();
-				return;
-			}
-			// If a full DNS/startup readiness window already timed out (~15s+), go straight to SSH fallback
-			// instead of burning another 30+ seconds retrying the same degraded quick-tunnel registrar.
-			if (attempt === 1 && Date.now() - startedAt >= 15_000 && reason && /readiness|timed out/i.test(reason)) {
-				startFallback();
-				return;
-			}
-			if (attempt < CF_TUNNEL_MAX_ATTEMPTS) {
-				retryTimer = setTimeout(() => {
-					retryTimer = null;
-					launchCloudflareAttempt(binaryPath, attempt + 1);
-				}, retryDelayMs);
-				retryTimer.unref?.();
-				return;
-			}
-			startFallback();
-		}, deps);
-	};
-
-	if (Date.now() < cfQuickRateLimitedUntil) {
-		lastCfError = "Cloudflare Quick Tunnel temporarily rate-limited (429 cooldown)";
-		startFallback();
-	} else {
-		void ensureBinaryFn()
-			.catch(() => null)
-			.then((binaryPath) => {
-				if (closed) return;
-				if (!binaryPath) {
-					lastCfError = "cloudflared binary unavailable";
+		if (attempt === 1 && parallelHeadstartMs > 0 && !raceTimer && !sshHandle) {
+			raceTimer = setTimeout(() => {
+				raceTimer = null;
+				if (!closed && !winnerSelected && !sshHandle) {
+					startFallback();
+				}
+			}, parallelHeadstartMs);
+			raceTimer.unref?.();
+		}
+		const handle = startCloudflareTunnel(
+			port,
+			binaryPath,
+			{
+				pingPath: callbacks.pingPath,
+				onReady: (url) => {
+					if (closed) return;
+					if (!winnerSelected) {
+						winnerSelected = true;
+						clearTimers();
+						if (sshHandle) {
+							const losingSsh = sshHandle;
+							sshHandle = null;
+							closeHandle(losingSsh);
+						}
+					} else if (cfHandle !== handle) {
+						return;
+					}
+					callbacks.onReady(url);
+				},
+				onError: (message) => {
+					if (closed || cfHandle !== handle) return;
+					cfHandle = null;
+					callbacks.onError(message);
+				},
+			},
+			(reason) => {
+				if (closed || cfHandle !== handle) return;
+				cfHandle = null;
+				if (winnerSelected) return;
+				if (reason) lastCfError = reason;
+				if (reason && CF_RATE_LIMIT_RE.test(reason)) {
+					if (trackSharedCooldown) {
+						cfQuickRateLimitedUntil = Date.now() + CF_RATE_LIMIT_COOLDOWN_MS;
+					}
+					clearTimers();
 					startFallback();
 					return;
 				}
-				launchCloudflareAttempt(binaryPath, 1);
+				// If a full DNS/startup readiness window already timed out (~15s+), go straight to SSH fallback
+				// instead of burning another 30+ seconds retrying the same degraded quick-tunnel registrar.
+				if (attempt === 1 && Date.now() - startedAt >= 15_000 && reason && /readiness|timed out/i.test(reason)) {
+					if (trackSharedCooldown) {
+						cfQuickDegradedUntil = Date.now() + CF_DEGRADED_COOLDOWN_MS;
+					}
+					clearTimers();
+					startFallback();
+					return;
+				}
+				if (attempt < CF_TUNNEL_MAX_ATTEMPTS && !sshHandle) {
+					retryTimer = setTimeout(() => {
+						retryTimer = null;
+						launchCloudflareAttempt(binaryPath, attempt + 1);
+					}, retryDelayMs);
+					retryTimer.unref?.();
+					return;
+				}
+				if (trackSharedCooldown && reason && /readiness|timed out|exited/i.test(reason)) {
+					cfQuickDegradedUntil = Date.now() + CF_DEGRADED_COOLDOWN_MS;
+				}
+				clearTimers();
+				startFallback();
+			},
+			deps,
+		);
+		cfHandle = handle;
+	};
+
+	const startPublicProviders = () => {
+		if (closed || winnerSelected) return;
+		const now = Date.now();
+		if (now < cfQuickRateLimitedUntil) {
+			lastCfError = "Cloudflare Quick Tunnel temporarily rate-limited (429 cooldown)";
+			startFallback();
+		} else if (now < cfQuickDegradedUntil) {
+			lastCfError = "Cloudflare Quick Tunnel temporarily skipped after DNS/readiness timeout";
+			startFallback();
+		} else {
+			void ensureBinaryFn()
+				.catch(() => null)
+				.then((binaryPath) => {
+					if (closed || winnerSelected) return;
+					if (!binaryPath) {
+						lastCfError = "cloudflared binary unavailable";
+						startFallback();
+						return;
+					}
+					launchCloudflareAttempt(binaryPath, 1);
+				});
+		}
+	};
+
+	if (tryTailscaleFn) {
+		void tryTailscaleFn(port, {
+			pingPath: callbacks.pingPath,
+			onReady: (url) => {
+				if (closed || winnerSelected) return;
+				winnerSelected = true;
+				clearTimers();
+				callbacks.onReady(url);
+			},
+			onError: (msg) => {
+				if (closed) return;
+				tsHandle = null;
+				callbacks.onError(msg);
+			},
+		})
+			.catch(() => null)
+			.then((handle) => {
+				if (closed) {
+					closeHandle(handle);
+					return;
+				}
+				if (handle) {
+					tsHandle = handle;
+					return;
+				}
+				startPublicProviders();
 			});
+	} else {
+		startPublicProviders();
 	}
 
 	return {
 		close() {
 			if (closed) return;
 			closed = true;
-			if (retryTimer) {
-				clearTimeout(retryTimer);
-				retryTimer = null;
-			}
-			if (activeHandle) {
-				activeHandle.close();
-				activeHandle = null;
-			}
+			clearTimers();
+			closeHandle(tsHandle);
+			tsHandle = null;
+			closeHandle(cfHandle);
+			cfHandle = null;
+			closeHandle(sshHandle);
+			sshHandle = null;
 		},
 	};
 }

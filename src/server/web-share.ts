@@ -353,12 +353,14 @@ function isHttpsRequest(req: http.IncomingMessage, session?: InternalWebShareSes
 	const xfp = String(req.headers["x-forwarded-proto"] ?? "").toLowerCase();
 	const cfv = String(req.headers["cf-visitor"] ?? "").toLowerCase();
 	const hostHdr = String(req.headers.host ?? "").toLowerCase();
+	const hostName = hostHdr.replace(/:\d+$/, "");
 	const hasCfRay = typeof req.headers["cf-ray"] === "string" && req.headers["cf-ray"].length > 0;
 	return (
 		xfp.includes("https") ||
 		cfv.includes("https") ||
-		hostHdr.endsWith(".trycloudflare.com") ||
-		hostHdr.endsWith(".lhr.life") ||
+		hostName.endsWith(".trycloudflare.com") ||
+		hostName.endsWith(".lhr.life") ||
+		hostName.endsWith(".ts.net") ||
 		(hasCfRay && Boolean(session?.tunnelUrl?.startsWith("https://")))
 	);
 }

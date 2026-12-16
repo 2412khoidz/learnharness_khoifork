@@ -166,6 +166,7 @@ export interface TunnelReadinessDeps {
 	lookupOs?: (hostname: string) => Promise<string>;
 	fetchFn?: typeof fetch;
 	pollIntervalMs?: number;
+	requestTimeoutMs?: number;
 }
 
 function isDnsNotFoundError(err: unknown): boolean {
@@ -266,7 +267,7 @@ async function isExpectedProbeResponse(res: Response, normalizedPing: string): P
 export async function probeTunnelUrl(
 	tunnelUrl: string,
 	pingPath: string,
-	timeoutMs = 6_000,
+	timeoutMs = 10_000,
 	fetchFn: typeof fetch = fetch,
 ): Promise<boolean> {
 	const normalizedPing = pingPath.startsWith("/") ? pingPath : `/${pingPath}`;
@@ -312,6 +313,7 @@ export async function waitForTunnelReadiness(
 	// preventing Windows Dnscache from pinning a negative cache entry before propagation completes.
 	const headstartMs = Math.min(14_000, Math.floor(timeoutMs * 0.5));
 	const pollMs = deps?.pollIntervalMs ?? 400;
+	const requestTimeoutMs = Math.max(1_000, deps?.requestTimeoutMs ?? 9_000);
 	const resolvePublic = deps?.resolvePublic ?? createPublicResolver();
 	const lookupOs = deps?.lookupOs ?? (async (host: string) => (await dns.lookup(host)).address);
 	const fetchFn = deps?.fetchFn ?? fetch;
@@ -330,8 +332,10 @@ export async function waitForTunnelReadiness(
 
 	const normalizedPing = pingPath.startsWith("/") ? pingPath : `/${pingPath}`;
 	while (!isCancelled() && Date.now() < deadline) {
+		const remainingMs = deadline - Date.now();
+		if (remainingMs <= 0) break;
 		const controller = new AbortController();
-		const reqTimer = setTimeout(() => controller.abort(), 3_000);
+		const reqTimer = setTimeout(() => controller.abort(), Math.min(requestTimeoutMs, remainingMs));
 		try {
 			const res = await fetchFn(`${tunnelUrl.replace(/\/+$/, "")}${normalizedPing}`, {
 				method: "GET",

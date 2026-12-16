@@ -493,3 +493,29 @@ it("persists Named Tunnel config securely without token leakage, binds fixed por
 
 	await closeWebShareSession();
 });
+
+it("treats *.ts.net with explicit Tailscale Funnel port as HTTPS for Secure pairing cookies", async () => {
+	const configFilePath = nextConfigPath();
+	const info = await startWebShareSession({
+		targetPort: upstreamPort,
+		configFilePath,
+		tunnelMode: "quick",
+		tunnelSpawner: (_port, callbacks) => {
+			callbacks.onReady("https://qmh.tail4c075b.ts.net:10000");
+			return { close() {} };
+		},
+	});
+	try {
+		assert.ok(info.port);
+		assert.ok(info.token);
+		const res = await rawHttpGet(info.port, `/__share/${encodeURIComponent(info.token)}`, {
+			host: "qmh.tail4c075b.ts.net:10000",
+		});
+		assert.equal(res.status, 302);
+		const setCookie = String(res.headers["set-cookie"] ?? "");
+		assert.ok(setCookie.includes(`${WEB_SHARE_COOKIE}=`));
+		assert.ok(setCookie.includes("Secure"));
+	} finally {
+		await closeWebShareSession();
+	}
+});

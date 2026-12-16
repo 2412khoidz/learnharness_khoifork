@@ -41,6 +41,7 @@ import {
 import {
 	defaultPhoneTunnelSpawner,
 } from "../src/server/phone-upload.ts";
+import { startTailscaleFunnelTunnel } from "../src/server/tailscale-tunnel.ts";
 import {
 	findInstalledCloudflared,
 	probeTunnelUrl,
@@ -1138,6 +1139,208 @@ describe("mobile companion Markdown tables and flashcard rating safeguards", () 
 			assert.equal(cachedRes.status, 304);
 		} finally {
 			await closePhoneUploadSession(session.sessionId);
+		}
+	});
+
+	it("respects custom requestTimeoutMs in waitForTunnelReadiness for slow free-tier tunnels", async () => {
+		let attempts = 0;
+		const ok = await waitForTunnelReadiness(
+			"https://slow-ssh-demo.app.lhr.life",
+			"/__probe/test",
+			() => false,
+			1_200,
+			{
+				pollIntervalMs: 10,
+				requestTimeoutMs: 500,
+				resolvePublic: async () => ["54.172.225.3"],
+				lookupOs: async () => "54.172.225.3",
+				fetchFn: async (_url, init) => {
+					attempts++;
+					return await new Promise<Response>((resolve, reject) => {
+						const t = setTimeout(() => resolve(new Response("ok", { status: 200 })), 120);
+						init?.signal?.addEventListener("abort", () => {
+							clearTimeout(t);
+							reject(Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }));
+						});
+					});
+				},
+			},
+		);
+
+		assert.equal(ok, true);
+		assert.equal(attempts, 1);
+	});
+
+	it("launches parallel SSH fallback when Cloudflare readiness stalls past headstart and closes stalled Cloudflare", async () => {
+		const spawnedKinds: string[] = [];
+		let cfKilled = false;
+		const readyUrls: string[] = [];
+		const errors: string[] = [];
+
+		const handle = defaultPhoneTunnelSpawner(
+			4567,
+			{
+				pingPath: "/__probe/test",
+				onReady: (url) => readyUrls.push(url),
+				onError: (msg) => errors.push(msg),
+			},
+			{
+				cfParallelSshHeadstartMs: 30,
+				cfStartupTimeoutMs: 5_000,
+				cfReadinessTimeoutMs: 5_000,
+				ensureBinaryFn: async () => "mock-cloudflared",
+				waitForReadinessFn: async (url) => {
+					if (url.includes("trycloudflare")) {
+						await new Promise((r) => setTimeout(r, 500));
+						return false;
+					}
+					return true;
+				},
+				spawnFn: ((command: string) => {
+					const child = new EventEmitter() as EventEmitter & {
+						stdout: EventEmitter;
+						stderr: EventEmitter;
+						kill: () => boolean;
+					};
+					child.stdout = new EventEmitter();
+					child.stderr = new EventEmitter();
+					const kind = command.includes("cloudflared") ? "cf" : "ssh";
+					spawnedKinds.push(kind);
+					child.kill = () => {
+						if (kind === "cf") cfKilled = true;
+						queueMicrotask(() => child.emit("close", null));
+						return true;
+					};
+					queueMicrotask(() => {
+						if (kind === "cf") {
+							child.stderr.emit("data", "https://stalled-dns.trycloudflare.com\nRegistered tunnel connection\n");
+						} else {
+							child.stdout.emit("data", "https://fast-race.app.lhr.life\n");
+						}
+					});
+					return child as unknown as ReturnType<typeof import("node:child_process").spawn>;
+				}) as typeof import("node:child_process").spawn,
+			},
+		);
+
+		try {
+			await new Promise((r) => setTimeout(r, 150));
+			assert.deepEqual(spawnedKinds, ["cf", "ssh"]);
+			assert.deepEqual(readyUrls, ["https://fast-race.app.lhr.life"]);
+			assert.deepEqual(errors, []);
+			assert.equal(cfKilled, true);
+		} finally {
+			handle.close();
+		}
+	});
+
+	it("claims free Tailscale Funnel port without disturbing existing port 443 and disables on close", async () => {
+		const dir = makeTempDir();
+		const claimsFile = path.join(dir, "tailscale-funnel-claims.json");
+		const executedArgs: string[][] = [];
+		const readyUrls: string[] = [];
+
+		const handle = await startTailscaleFunnelTunnel(
+			5123,
+			{
+				pingPath: "/__probe/ts",
+				onReady: (url) => readyUrls.push(url),
+				onError: (msg) => assert.fail(`Unexpected error: ${msg}`),
+			},
+			{
+				findBinaryFn: () => "mock-tailscale",
+				claimsFilePath: claimsFile,
+				waitForReadinessFn: async (url) => url === "https://qmh.tail4c075b.ts.net:8443",
+				execFn: async (_bin, args) => {
+					executedArgs.push(args);
+					if (args[0] === "status") {
+						return {
+							stdout: JSON.stringify({
+								BackendState: "Running",
+								Self: {
+									DNSName: "qmh.tail4c075b.ts.net.",
+									Capabilities: ["funnel", "https://tailscale.com/cap/funnel-ports?ports=443,8443,10000"],
+								},
+							}),
+							stderr: "",
+						};
+					}
+					if (args[0] === "serve" && args[1] === "status") {
+						return {
+							stdout: JSON.stringify({
+								TCP: { "443": { HTTPS: true } },
+								Web: {
+									"qmh.tail4c075b.ts.net:443": {
+										Handlers: { "/": { Proxy: "http://127.0.0.1:8787" } },
+									},
+								},
+							}),
+							stderr: "",
+						};
+					}
+					return { stdout: "", stderr: "" };
+				},
+			},
+		);
+
+		assert.ok(handle);
+		assert.deepEqual(readyUrls, ["https://qmh.tail4c075b.ts.net:8443"]);
+		assert.ok(
+			executedArgs.some(
+				(args) =>
+					args[0] === "funnel" &&
+					args.includes("--https=8443") &&
+					args.includes("http://127.0.0.1:5123"),
+			),
+		);
+		assert.equal(fs.existsSync(claimsFile), true);
+
+		handle.close();
+		await new Promise((r) => setTimeout(r, 20));
+		assert.ok(
+			executedArgs.some((args) => args[0] === "funnel" && args[1] === "--https=8443" && args[2] === "off"),
+		);
+		assert.equal(fs.existsSync(claimsFile), false);
+	});
+
+	it("falls back cleanly from unavailable Tailscale Funnel to Cloudflare/SSH spawner", async () => {
+		const readyUrls: string[] = [];
+		const handle = defaultPhoneTunnelSpawner(
+			4567,
+			{
+				pingPath: "/__probe/fallback",
+				onReady: (url) => readyUrls.push(url),
+				onError: (msg) => assert.fail(`Unexpected error: ${msg}`),
+			},
+			{
+				tryTailscaleFunnelFn: async () => null,
+				ensureBinaryFn: async () => null,
+				waitForReadinessFn: async () => true,
+				spawnFn: (() => {
+					const child = new EventEmitter() as EventEmitter & {
+						stdout: EventEmitter;
+						stderr: EventEmitter;
+						kill: () => boolean;
+					};
+					child.stdout = new EventEmitter();
+					child.stderr = new EventEmitter();
+					child.kill = () => {
+						queueMicrotask(() => child.emit("close", null));
+						return true;
+					};
+					queueMicrotask(() => {
+						child.stdout.emit("data", "https://fallback-after-ts.app.lhr.life\n");
+					});
+					return child as unknown as ReturnType<typeof import("node:child_process").spawn>;
+				}) as typeof import("node:child_process").spawn,
+			},
+		);
+
+		try {
+			await new Promise((r) => setTimeout(r, 80));
+			assert.deepEqual(readyUrls, ["https://fallback-after-ts.app.lhr.life"]);
+		} finally {
+			handle.close();
 		}
 	});
 });
