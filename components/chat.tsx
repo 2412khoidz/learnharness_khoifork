@@ -1886,54 +1886,67 @@ export function Chat({
 	const [returnToRecall, setReturnToRecall] = useState(false);
 	useEffect(() => { try { setReturnToRecall(Boolean(sessionStorage.getItem("lh:recall-return-state") || sessionStorage.getItem("lh:recall-return-subject"))); } catch { /* storage unavailable */ } }, []);
 
-	const renderAssistantParts = (m: LhViewMessage, mi: number) => {
+	const renderAssistantParts = (m: LhViewMessage, mi: number, start = 0, end = m.parts.length) => {
 		const entries = sideEntries.get(m.id);
 		// A phase flip within the group replaces that step's plain hairline.
 		const teach = mi > 0 && phases[mi] === "teach" && phases[mi - 1] !== "teach" ? teachStepIndex(m.parts) : -1;
-		const rendered = (node: ReactNode, display: TranscriptPartDisplay = "visible") => ({ node, display });
+		const inSlice = (pi: number) => pi >= start && pi < end;
+		const rendered = (pi: number, build: () => ReactNode, display: TranscriptPartDisplay = "visible") => ({
+			node: inSlice(pi) ? build() : null,
+			display,
+		});
 		const parts = m.parts.map((part, pi) => {
-			if (part.pluginProblem) return rendered(<ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />);
+			if (part.pluginProblem) return rendered(pi, () => <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />);
 			if (part.pluginQuestion) {
 				const shownInDock = part.pluginQuestion.status === "posed" && part.pluginQuestion.snapshot.questionId === pendingPlugin?.questionId;
-				return rendered(<PluginQuestionPart key={pi} part={part} chatId={chatId} shownInDock={shownInDock} />,
+				return rendered(pi, () => <PluginQuestionPart key={pi} part={part} chatId={chatId} shownInDock={shownInDock} />,
 					pluginQuestionTranscript(part, shownInDock).kind === "hidden" ? "plain-tool" : "visible");
 			}
 			const streamingMarkdown = part.id !== undefined && part.id === activeMarkdownPartId;
 			// This quiet retry line is the failed tool's trace, not a new block.
 			if (part.state === "output-error" && part.type.startsWith("tool-") && part.errorText !== "Operation aborted") {
-				return rendered(<SystemLine key={`retry-${pi}`} testId="tool-retry">Retrying…</SystemLine>, "plain-tool");
+				return rendered(pi, () => <SystemLine key={`retry-${pi}`} testId="tool-retry">Retrying…</SystemLine>, "plain-tool");
 			}
 			switch (part.type) {
-				case "text": {
-					const sourceId = textPartMessageId(part.id);
-					const jumpId = sourceTextJumpId(part, sourceTextParts);
+				case "text":
 					return rendered(
-						<div key={part.id || pi} id={jumpId ? messageAnchorId(jumpId) : undefined} data-source-message-id={sourceId ?? undefined} className="lh-source-passage">
-							<MessageResponse streaming={streamingMarkdown}>{part.text}</MessageResponse>
-						</div>, part.text?.trim() ? "visible" : "plain-tool",
+						pi,
+						() => {
+							const sourceId = textPartMessageId(part.id);
+							const jumpId = sourceTextJumpId(part, sourceTextParts);
+							return (
+								<div key={part.id || pi} id={jumpId ? messageAnchorId(jumpId) : undefined} data-source-message-id={sourceId ?? undefined} className="lh-source-passage">
+									<MessageResponse streaming={streamingMarkdown}>{part.text}</MessageResponse>
+								</div>
+							);
+						},
+						part.text?.trim() ? "visible" : "plain-tool",
 					);
-				}
 				case "reasoning":
 					// The empty Thinking indicator should not split a plain tool run
 					// before the first tool arrives. Real thinking still breaks it.
 					return rendered(
-						<Reasoning key={pi} stateKey={part.id ?? `reasoning-${pi}`} isStreaming={streamingMarkdown} className="mb-2">
-							<ReasoningTrigger />
-							<ReasoningContent>{part.text ?? ""}</ReasoningContent>
-						</Reasoning>, part.text?.trim() ? "visible" : "plain-tool",
+						pi,
+						() => (
+							<Reasoning key={pi} stateKey={part.id ?? `reasoning-${pi}`} isStreaming={streamingMarkdown} className="mb-2">
+								<ReasoningTrigger />
+								<ReasoningContent>{part.text ?? ""}</ReasoningContent>
+							</Reasoning>
+						),
+						part.text?.trim() ? "visible" : "plain-tool",
 					);
 				case "step-start":
-					return rendered(null, teach === pi ? "teach" : entries?.get(pi) ? "side-entry" : "step");
+					return rendered(pi, () => null, teach === pi ? "teach" : entries?.get(pi) ? "side-entry" : "step");
 				case "data-plan-block":
 					// A frozen snapshot — rendered as carried, never re-derived.
-					return rendered(<PlanBlock key={pi} data={part.data as PlanBlockData} onOpen={() => setPlanOpen(true)} />);
+					return rendered(pi, () => <PlanBlock key={pi} data={part.data as PlanBlockData} onOpen={() => setPlanOpen(true)} />);
 				case "tool-quiz":
 				case "tool-probe":
 				case "tool-ask_user_question":
 				case "tool-explain":
 				case "tool-recall": {
 					const malformed = !busy && malformedQuestions.find(call => call.messageId === part.sourceMessageId && call.contentIndex === part.sourceContentIndex && call.toolCallId === part.toolCallId);
-					if (malformed) return rendered(<MalformedQuestion key={pi} disabled={!!pending || compacting}
+					if (malformed) return rendered(pi, () => <MalformedQuestion key={pi} disabled={!!pending || compacting}
 						reason={pending ? "Answer or discard the remaining question first." : undefined}
 						onRetry={() => {
 							draftRef.current = null;
@@ -1942,53 +1955,59 @@ export function Chat({
 					// Pending/streaming questions live in the dock; answered ones
 					// appear inline as graded records.
 					if (part.state === "output-available") {
-						const isExplainPart = part.type === "tool-explain" || part.type === "tool-recall";
-						const callId = part.toolCallId;
 						return rendered(
-							<div key={pi} id={isExplainPart && part.sourceMessageId && callId ? recallAnswerAnchorId(part.sourceMessageId, callId) : undefined}>
-								<AnsweredCard
-									toolCallId={part.toolCallId}
-									stateKey={`${part.sourceMessageId}:${part.sourceContentIndex}`}
-									mistakeId={`${chatId}:${part.toolCallId}`}
-									answer={part.output as QuestionAnswerData}
-									input={part.input}
-									onSaveMistake={
-										isExplainPart && callId
-											? async () => {
-												const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/mistakes`, {
-													method: "POST",
-													headers: { "Content-Type": "application/json" },
-													body: JSON.stringify({ toolCallId: callId }),
-												});
-												const data = (await res.json().catch(() => ({}))) as {
-													mistake?: MistakeRecord;
-													error?: string;
-												};
-												if (!res.ok || !data.mistake) {
-													throw new Error(data.error || "Could not save mistake.");
-												}
-												notifyMistakeUpserted(data.mistake);
+							pi,
+							() => {
+								const isExplainPart = part.type === "tool-explain" || part.type === "tool-recall";
+								const callId = part.toolCallId;
+								return (
+									<div key={pi} id={isExplainPart && part.sourceMessageId && callId ? recallAnswerAnchorId(part.sourceMessageId, callId) : undefined}>
+										<AnsweredCard
+											toolCallId={part.toolCallId}
+											stateKey={`${part.sourceMessageId}:${part.sourceContentIndex}`}
+											mistakeId={`${chatId}:${part.toolCallId}`}
+											answer={part.output as QuestionAnswerData}
+											input={part.input}
+											onSaveMistake={
+												isExplainPart && callId
+													? async () => {
+														const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/mistakes`, {
+															method: "POST",
+															headers: { "Content-Type": "application/json" },
+															body: JSON.stringify({ toolCallId: callId }),
+														});
+														const data = (await res.json().catch(() => ({}))) as {
+															mistake?: MistakeRecord;
+															error?: string;
+														};
+														if (!res.ok || !data.mistake) {
+															throw new Error(data.error || "Could not save mistake.");
+														}
+														notifyMistakeUpserted(data.mistake);
+													}
+													: undefined
 											}
-											: undefined
-									}
-								/>
-							</div>,
+										/>
+									</div>
+								);
+							},
 						);
 					}
-					return rendered(null, "plain-tool");
+					return rendered(pi, () => null, "plain-tool");
 				}
 				case "tool-flag_mistake":
 					// Internal free-recall grading marker — surfaced on the
 					// answered explain/recall card via MistakesContext.
-					return rendered(null, "plain-tool");
+					return rendered(pi, () => null, "plain-tool");
 				default:
-					if (part.type.startsWith("tool-")) return rendered(<ToolPartRenderer key={pi} part={part} />, transcriptToolDisplay(part, pluginSnapshot.toolRenderers, jobs));
-					return rendered(null, "plain-tool");
+					if (part.type.startsWith("tool-")) return rendered(pi, () => <ToolPartRenderer key={pi} part={part} />, transcriptToolDisplay(part, pluginSnapshot.toolRenderers, jobs));
+					return rendered(pi, () => null, "plain-tool");
 			}
 		});
 		const liveTail = status === "streaming" && mi === messages.length - 1;
 		const dividers = transcriptStepDividers(parts.map(({ display }) => display), liveTail);
-		return parts.map(({ node }, pi) => {
+		return parts.slice(start, end).map(({ node }, offset) => {
+			const pi = start + offset;
 			const part = m.parts[pi]!;
 			if (part.type !== "step-start") return node;
 			return <Fragment key={`step-${pi}`}>
@@ -2323,7 +2342,7 @@ export function Chat({
 									) : (
 									<Message from="assistant" className="max-w-full" data-transcript-row="" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
 									<MessageContent className="w-full">
-											{renderAssistantParts(m, mi)}
+											{renderAssistantParts(m, mi, start, end)}
 										</MessageContent>
 										{end === m.parts.length && m.role === "assistant" && renderSideEntry(sideEntries.get(m.id)?.get(m.parts.length))}
 									</Message>

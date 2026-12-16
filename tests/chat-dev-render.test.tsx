@@ -92,4 +92,14 @@ describe("chat server render (React development build)", () => {
 		assert.deepEqual(stepsInOrder(html), ["query_sessions", "grep_sessions", 'data-slot="separator"', "read"]);
 		assert.match(html, /AGENT’S THINKING/);
 	});
+
+	it("renders each step slice once per VirtualTranscript row without duplicating earlier tool or text parts", () => {
+		const html = renderChat([
+			...toolStep("read"),
+			assistant("reply", [{ type: "thinking", thinking: "Step two reasoning" }, { type: "text", text: "fixture prose after" }]),
+		]);
+		assert.deepEqual(stepsInOrder(html), ["read", 'data-slot="separator"', "fixture prose after"]);
+		assert.equal(html.split("AGENT’S THINKING").length - 1, 1);
+		assert.equal(html.split("fixture prose after").length - 1, 1);
+	});
 });
