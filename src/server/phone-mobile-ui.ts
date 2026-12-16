@@ -67,11 +67,27 @@ function readDesktopThemeTokens(): { mode: "light" | "dark"; vars: Record<string
 	}
 }
 
-export function buildMobileHtml(uploadEndpoint: string): string {
+export interface BuildMobileHtmlOptions {
+	initialState?: unknown;
+}
+
+function serializeInlineJson(value: unknown): string {
+	return JSON.stringify(value ?? null)
+		.replace(/</g, "\\u003c")
+		.replace(/\//g, "\\/")
+		.replace(/\u2028/g, "\\u2028")
+		.replace(/\u2029/g, "\\u2029");
+}
+
+export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtmlOptions): string {
 	const baseTokenPath = uploadEndpoint.replace(/\/upload$/, "");
 	const uploadEndpointLiteral = JSON.stringify(uploadEndpoint);
 	const companionEndpointLiteral = JSON.stringify(`${baseTokenPath}/companion`);
-	const assetsBaseLiteral = `${baseTokenPath}/assets`;
+	const katexCssUrlLiteral = JSON.stringify(`${baseTokenPath}/assets/katex.min.css`);
+	const katexJsUrlLiteral = JSON.stringify(`${baseTokenPath}/assets/katex.min.js`);
+	const cmunbxFontUrlLiteral = JSON.stringify(`${baseTokenPath}/assets/cmunbx.ttf`);
+	const voiceJsUrlLiteral = JSON.stringify(`${baseTokenPath}/assets/phone-voice.js`);
+	const initialStateLiteral = serializeInlineJson(options?.initialState ?? null);
 
 	const theme = readDesktopThemeTokens();
 	const v = theme.vars;
@@ -98,16 +114,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>ChronoHarness · Mobile Study</title>
-<link rel="stylesheet" href="${assetsBaseLiteral}/katex.min.css" />
-<script defer src="${assetsBaseLiteral}/katex.min.js"></script>
 <style>
-  @font-face {
-    font-family: "CMU Serif";
-    src: url("${assetsBaseLiteral}/cmunbx.ttf") format("truetype");
-    font-weight: 400 800;
-    font-style: normal;
-    font-display: swap;
-  }
   :root {
     color-scheme: ${theme.mode};
     ${cssVars}
@@ -632,7 +639,16 @@ export function buildMobileHtml(uploadEndpoint: string): string {
 (function () {
   var UPLOAD_URL = ${uploadEndpointLiteral};
   var COMPANION_URL = ${companionEndpointLiteral};
+  var KATEX_CSS_URL = ${katexCssUrlLiteral};
+  var KATEX_JS_URL = ${katexJsUrlLiteral};
+  var CMUNBX_FONT_URL = ${cmunbxFontUrlLiteral};
+  var VOICE_JS_URL = ${voiceJsUrlLiteral};
+  var INITIAL_COMPANION_STATE = ${initialStateLiteral};
   var CONCURRENCY = 2;
+  var readingFontsInjected = false;
+  var katexLoadStarted = false;
+  var voiceLoadStarted = false;
+  var voiceLoaded = false;
 
   function byId(id) { return document.getElementById(id); }
 
@@ -892,7 +908,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
   }
 
   function fetchWithTimeout(url, options, timeoutMs) {
-    var ms = timeoutMs || 14000;
+    var ms = timeoutMs || 25000;
     if (typeof AbortController === "undefined") {
       return fetch(url, options);
     }
@@ -932,6 +948,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
     readerAttachments: [],
     attachmentSeq: 0,
     activeTab: "photo",
+    hydrated: false,
     pollGen: 0,
     companionSeq: 0,
     ratingInFlight: false,
@@ -959,6 +976,65 @@ export function buildMobileHtml(uploadEndpoint: string): string {
     box.querySelector("button").addEventListener("click", onRetry);
   }
 
+  function rerenderMathViews() {
+    if (!katexFallbackUsed || !window.katex || typeof window.katex.renderToString !== "function") return;
+    katexFallbackUsed = false;
+    if (state.dueCards && state.dueCards.length) renderCards({ forceCollapse: false });
+    if (state.activeSession) {
+      var msgBox = byId("reader-messages");
+      if (msgBox) msgBox.dataset.sig = "";
+      renderSessionDetail(state.activeSession);
+    }
+  }
+
+  function ensureReadingAssetsLoaded(includeMath) {
+    if (!readingFontsInjected) {
+      readingFontsInjected = true;
+      var style = document.createElement("style");
+      style.textContent = '@font-face{font-family:"CMU Serif";src:url(' + JSON.stringify(CMUNBX_FONT_URL) + ') format("truetype");font-weight:400 800;font-style:normal;font-display:swap;}';
+      document.head.appendChild(style);
+    }
+    if (!includeMath || katexLoadStarted) return;
+    if (window.katex && typeof window.katex.renderToString === "function") {
+      katexLoadStarted = true;
+      return;
+    }
+    katexLoadStarted = true;
+    var link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = KATEX_CSS_URL;
+    document.head.appendChild(link);
+    var script = document.createElement("script");
+    script.src = KATEX_JS_URL;
+    script.async = true;
+    script.onload = function () { rerenderMathViews(); };
+    document.head.appendChild(script);
+  }
+
+  function ensureVoiceLoaded(onReady) {
+    if (voiceLoaded) {
+      if (typeof onReady === "function") onReady();
+      return;
+    }
+    if (voiceLoadStarted) return;
+    voiceLoadStarted = true;
+    var statusEl = byId("phone-voice-status");
+    if (statusEl && !statusEl.textContent) statusEl.textContent = "Đang tải mô-đun giọng nói...";
+    var script = document.createElement("script");
+    script.src = VOICE_JS_URL;
+    script.async = true;
+    script.onload = function () {
+      voiceLoaded = true;
+      if (statusEl && statusEl.textContent === "Đang tải mô-đun giọng nói...") statusEl.textContent = "";
+      if (typeof onReady === "function") onReady();
+    };
+    script.onerror = function () {
+      voiceLoadStarted = false;
+      if (statusEl) statusEl.textContent = "Chưa tải được mô-đun giọng nói (mạng chậm). Nhấn lại tab Giọng nói để thử lại.";
+    };
+    document.head.appendChild(script);
+  }
+
   function activateTab(name) {
     state.activeTab = name;
     ["photo", "cards", "plan", "log", "exam", "voice"].forEach(function (t) {
@@ -966,7 +1042,14 @@ export function buildMobileHtml(uploadEndpoint: string): string {
       byId("panel-" + t).classList.toggle("active", t === name);
     });
     if (name !== "exam") stopPolling();
-    if (name !== "photo" && !state.examPrep) loadCompanionState();
+    if (name === "cards" || name === "exam") ensureReadingAssetsLoaded(true);
+    if (name !== "photo") loadCompanionState(state.hydrated);
+    if (name === "voice") {
+      ensureVoiceLoaded(function () {
+        document.dispatchEvent(new CustomEvent("lh-phone-tab", { detail: state.activeTab }));
+      });
+      return;
+    }
     document.dispatchEvent(new CustomEvent("lh-phone-tab", { detail: name }));
     if (name === "exam" && voiceSavedSession && state.activeSession?.id === voiceSavedSession) {
       var id = voiceSavedSession;
@@ -1139,37 +1222,50 @@ export function buildMobileHtml(uploadEndpoint: string): string {
     });
   }
 
-  function loadCompanionState() {
-    var reqSeq = ++state.companionSeq;
+  function applyCompanionState(data) {
+    var prevKey = state.activeCardKey;
+    var nextCards = data.dueCards || [];
+    var matchedIdx = -1;
+    if (prevKey) {
+      for (var i = 0; i < nextCards.length; i++) {
+        if ((nextCards[i].propositionId + "::" + nextCards[i].cueId) === prevKey) {
+          matchedIdx = i;
+          break;
+        }
+      }
+    }
+    state.dueCards = nextCards;
+    state.cardIndex = matchedIdx >= 0 ? matchedIdx : 0;
+    state.totalDue = data.totalDue || 0;
+    state.totalTracked = data.totalTracked || 0;
+    state.examPrep = data.examPrep || null;
+    state.planner = data.planner || null;
+    state.recentSessions = data.recentSessions || [];
+    state.hydrated = true;
     showErrorBox("companion-error", "", loadCompanionState);
     showErrorBox("cards-error", "", loadCompanionState);
     showErrorBox("plan-error", "", loadCompanionState);
     showErrorBox("log-error", "", loadCompanionState);
-    return fetchJson(COMPANION_URL, {}, 12000)
+    renderCards({ forceCollapse: false });
+    renderExamAndSessions();
+  }
+
+  function loadCompanionState(silentIfHydrated) {
+    var reqSeq = ++state.companionSeq;
+    var quiet = !!(silentIfHydrated && state.hydrated);
+    if (!quiet) {
+      showErrorBox("companion-error", "", loadCompanionState);
+      showErrorBox("cards-error", "", loadCompanionState);
+      showErrorBox("plan-error", "", loadCompanionState);
+      showErrorBox("log-error", "", loadCompanionState);
+    }
+    return fetchJson(COMPANION_URL, {}, 25000)
       .then(function (data) {
         if (reqSeq !== state.companionSeq) return;
-        var prevKey = state.activeCardKey;
-        var nextCards = data.dueCards || [];
-        var matchedIdx = -1;
-        if (prevKey) {
-          for (var i = 0; i < nextCards.length; i++) {
-            if ((nextCards[i].propositionId + "::" + nextCards[i].cueId) === prevKey) {
-              matchedIdx = i;
-              break;
-            }
-          }
-        }
-        state.dueCards = nextCards;
-        state.cardIndex = matchedIdx >= 0 ? matchedIdx : 0;
-        state.totalDue = data.totalDue || 0;
-        state.totalTracked = data.totalTracked || 0;
-        state.examPrep = data.examPrep || null;
-        state.planner = data.planner || null;
-        state.recentSessions = data.recentSessions || [];
-        renderCards({ forceCollapse: false });
-        renderExamAndSessions();
+        applyCompanionState(data);
       })
       .catch(function (err) {
+        if (quiet && state.hydrated) return;
         var msg = (err && err.name === "AbortError") ? "Timed out connecting to desktop" : ("Sync failed: " + (err && err.message ? err.message : "offline"));
         byId("header-badge").textContent = "Offline";
         byId("cards-stats").textContent = msg;
@@ -1576,7 +1672,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch)
-    }, 12000)
+    }, 25000)
       .then(function (res) {
         if (res && res.planner) {
           state.planner = res.planner;
@@ -1597,7 +1693,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch)
-    }, 12000)
+    }, 25000)
       .then(function (res) {
         if (res && res.examPrep) {
           state.examPrep = res.examPrep;
@@ -1623,7 +1719,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
     if (!state.activeSession || state.activeSession.id !== chatId || state.activeTab !== "exam" || attemptsLeft <= 0) return;
     var gen = state.pollGen;
     state.pollTimer = setTimeout(function () {
-      fetchJson(COMPANION_URL + "/session?chatId=" + encodeURIComponent(chatId), {}, 10000)
+      fetchJson(COMPANION_URL + "/session?chatId=" + encodeURIComponent(chatId), {}, 20000)
         .then(function (detail) {
           if (gen !== state.pollGen || state.activeTab !== "exam" || !state.activeSession || state.activeSession.id !== chatId) return;
           renderSessionDetail(detail);
@@ -1729,8 +1825,9 @@ export function buildMobileHtml(uploadEndpoint: string): string {
       state.readerAttachments = [];
       renderAttachmentChips("reader");
     }
+    ensureReadingAssetsLoaded(true);
     byId("reader-status").textContent = "Loading lesson...";
-    return fetchJson(COMPANION_URL + "/session?chatId=" + encodeURIComponent(chatId), {}, 12000)
+    return fetchJson(COMPANION_URL + "/session?chatId=" + encodeURIComponent(chatId), {}, 25000)
       .then(function (detail) {
         renderSessionDetail(detail);
         byId("reader-status").textContent = detail.busy ? "Tutor is responding..." : "Ready";
@@ -1750,7 +1847,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(Object.assign({ chatId: state.activeSession.id }, payload))
-    }, 15000)
+    }, 30000)
       .then(function (res) {
         if (res && res.session) renderSessionDetail(res.session);
         if (payload.replyText !== undefined) byId("reader-reply").value = "";
@@ -1789,7 +1886,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
         attachmentPaths: (opts.attachmentPaths && opts.attachmentPaths.length) ? opts.attachmentPaths : undefined,
         drill: !!opts.drill
       })
-    }, 15000)
+    }, 30000)
       .then(function (res) {
         byId("new-session-prompt").value = "";
         if (opts.attachmentPaths && opts.attachmentPaths.length) {
@@ -1835,7 +1932,7 @@ export function buildMobileHtml(uploadEndpoint: string): string {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ propositionId: card.propositionId, cueId: card.cueId, rating: rating })
-      }, 12000)
+      }, 25000)
         .then(function (res) {
           if (!res || res.ok !== true || !res.state) {
             throw new Error("Desktop did not confirm flashcard rating");
@@ -2463,21 +2560,21 @@ export function buildMobileHtml(uploadEndpoint: string): string {
   byId("reader-cam").addEventListener("change", function () { handleChatAttachSelect("reader", byId("reader-cam")); });
   byId("reader-file").addEventListener("change", function () { handleChatAttachSelect("reader", byId("reader-file")); });
 
-  window.addEventListener("load", function () {
-    if (!katexFallbackUsed || !window.katex || typeof window.katex.renderToString !== "function") return;
-    katexFallbackUsed = false;
-    if (state.dueCards && state.dueCards.length) renderCards({ forceCollapse: false });
-    if (state.activeSession) {
-      var msgBox = byId("reader-messages");
-      if (msgBox) msgBox.dataset.sig = "";
-      renderSessionDetail(state.activeSession);
-    }
+  byId("reader-voice").addEventListener("click", function () {
+    if (voiceLoaded) return;
+    byId("reader-status").textContent = "Đang tải học bằng giọng nói...";
+    ensureVoiceLoaded(function () {
+      byId("reader-voice").click();
+    });
   });
 
-  loadCompanionState();
+  if (INITIAL_COMPANION_STATE) {
+    applyCompanionState(INITIAL_COMPANION_STATE);
+  } else {
+    loadCompanionState(false);
+  }
 })();
 </script>
-<script defer src="${assetsBaseLiteral}/phone-voice.js"></script>
 </body>
 </html>`;
 }

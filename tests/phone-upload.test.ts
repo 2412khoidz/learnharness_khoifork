@@ -1091,4 +1091,53 @@ describe("mobile companion Markdown tables and flashcard rating safeguards", () 
 		assert.equal(osCallsAtResolve, 0);
 		assert.doesNotThrow(() => findInstalledCloudflared());
 	});
+
+	it("compresses mobile companion HTML/JSON, embeds initial state, lazy-loads KaTeX/voice, and honors ETag 304", async () => {
+		const dir = makeTempDir();
+		const chatsDir = path.join(dir, "chats");
+		fs.mkdirSync(chatsDir, { recursive: true });
+		const fcFile = path.join(dir, "flashcards.json");
+		fs.writeFileSync(fcFile, JSON.stringify({ version: 1, propositions: {}, reviews: [] }), "utf8");
+
+		const session = await createPhoneUploadSession({
+			host: "127.0.0.1",
+			attachmentsDir: dir,
+			flashcardsFile: fcFile,
+			examPrepFile: path.join(dir, "exam-prep.json"),
+			plannerFile: path.join(dir, "planner.json"),
+			chatsDir,
+			enableTunnel: false,
+		});
+
+		try {
+			const base = `http://127.0.0.1:${session.port}/p/${session.token}`;
+
+			const htmlRes = await fetch(base, { headers: { "Accept-Encoding": "gzip" } });
+			assert.equal(htmlRes.status, 200);
+			assert.equal(htmlRes.headers.get("content-encoding"), "gzip");
+			const html = await htmlRes.text();
+			assert.ok(html.includes("var INITIAL_COMPANION_STATE = {"));
+			assert.ok(!/<link\b[^>]*rel=["']stylesheet["'][^>]*katex\.min\.css/i.test(html));
+			assert.ok(!/<script\b[^>]*src=["'][^"']*phone-voice\.js["']/i.test(html));
+			assert.ok(!/<script\b[^>]*src=["'][^"']*katex\.min\.js["']/i.test(html));
+
+			const stateRes = await fetch(`${base}/companion`, { headers: { "Accept-Encoding": "gzip" } });
+			assert.equal(stateRes.status, 200);
+			assert.ok(stateRes.headers.get("content-type")?.includes("application/json"));
+
+			const assetRes = await fetch(`${base}/assets/katex.min.js`, { headers: { "Accept-Encoding": "gzip" } });
+			assert.equal(assetRes.status, 200);
+			assert.equal(assetRes.headers.get("content-encoding"), "gzip");
+			const etag = assetRes.headers.get("etag");
+			assert.ok(etag);
+			await assetRes.arrayBuffer();
+
+			const cachedRes = await fetch(`${base}/assets/katex.min.js`, {
+				headers: { "If-None-Match": etag! },
+			});
+			assert.equal(cachedRes.status, 304);
+		} finally {
+			await closePhoneUploadSession(session.sessionId);
+		}
+	});
 });

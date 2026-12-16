@@ -31,6 +31,7 @@ import {
 	updateMobileCompanionPlannerCheckIn,
 } from "./phone-companion.ts";
 import { buildMobileHtml, resolveMobileAsset } from "./phone-mobile-ui.ts";
+import { sendCompressedPayload } from "./http-compression.ts";
 import { ensureCloudflaredBinary, probeTunnelUrl, waitForTunnelReadiness } from "./tunnel-binary.ts";
 
 const SESSION_TTL_MS = 60 * 60 * 1000;
@@ -378,12 +379,19 @@ export function defaultPhoneTunnelSpawner(
 
 	const launchCloudflareAttempt = (binaryPath: string, attempt: number) => {
 		if (closed) return;
+		const startedAt = Date.now();
 		activeHandle = startCloudflareTunnel(port, binaryPath, callbacks, (reason) => {
 			if (closed) return;
 			activeHandle = null;
 			if (reason) lastCfError = reason;
 			if (reason && CF_RATE_LIMIT_RE.test(reason)) {
 				cfQuickRateLimitedUntil = Date.now() + CF_RATE_LIMIT_COOLDOWN_MS;
+				startFallback();
+				return;
+			}
+			// If a full DNS/startup readiness window already timed out (~15s+), go straight to SSH fallback
+			// instead of burning another 30+ seconds retrying the same degraded quick-tunnel registrar.
+			if (attempt === 1 && Date.now() - startedAt >= 15_000 && reason && /readiness|timed out/i.test(reason)) {
 				startFallback();
 				return;
 			}
@@ -1069,14 +1077,19 @@ async function readRequestBytes(req: http.IncomingMessage, maxBytes: number): Pr
 	return Buffer.concat(chunks, total);
 }
 
-function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+function sendJson(res: http.ServerResponse, status: number, body: unknown, req?: http.IncomingMessage): void {
 	const payload = JSON.stringify(body);
-	res.writeHead(status, {
-		"Content-Type": "application/json; charset=utf-8",
-		"Cache-Control": "no-store",
-		"X-Content-Type-Options": "nosniff",
-	});
-	res.end(payload);
+	sendCompressedPayload(
+		req,
+		res,
+		status,
+		{
+			"Content-Type": "application/json; charset=utf-8",
+			"Cache-Control": "no-store",
+			"X-Content-Type-Options": "nosniff",
+		},
+		payload,
+	);
 }
 
 function touchExpiry(session: InternalPhoneSession): void {
@@ -1135,13 +1148,29 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 
 	if (req.method === "GET" && segments.length === 2) {
 		touchExpiry(session);
-		const html = buildMobileHtml(`/p/${encodeURIComponent(session.token)}/upload`);
-		res.writeHead(200, {
-			"Content-Type": "text/html; charset=utf-8",
-			"Cache-Control": "no-store",
-			"X-Content-Type-Options": "nosniff",
-		});
-		res.end(html);
+		let initialState: unknown = null;
+		try {
+			initialState = getMobileCompanionState({
+				flashcardsFile: session.flashcardsFile,
+				examPrepFile: session.examPrepFile,
+				plannerFile: session.plannerFile,
+				chatsDir: session.chatsDir,
+			});
+		} catch {
+			// Fall back cleanly to client-side /companion fetch if local preload fails.
+		}
+		const html = buildMobileHtml(`/p/${encodeURIComponent(session.token)}/upload`, { initialState });
+		sendCompressedPayload(
+			req,
+			res,
+			200,
+			{
+				"Content-Type": "text/html; charset=utf-8",
+				"Cache-Control": "no-store",
+				"X-Content-Type-Options": "nosniff",
+			},
+			html,
+		);
 		return;
 	}
 
@@ -1153,13 +1182,31 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 			return;
 		}
 		try {
+			const stat = fs.statSync(/* turbopackIgnore: true */ asset.filePath);
+			const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+			const noneMatch = typeof req.headers["if-none-match"] === "string" ? req.headers["if-none-match"] : "";
+			if (noneMatch.includes(etag)) {
+				res.writeHead(304, {
+					ETag: etag,
+					"Cache-Control": "public, max-age=86400",
+					"X-Content-Type-Options": "nosniff",
+				});
+				res.end();
+				return;
+			}
 			const data = fs.readFileSync(/* turbopackIgnore: true */ asset.filePath);
-			res.writeHead(200, {
-				"Content-Type": asset.contentType,
-				"Cache-Control": "public, max-age=86400",
-				"X-Content-Type-Options": "nosniff",
-			});
-			res.end(data);
+			sendCompressedPayload(
+				req,
+				res,
+				200,
+				{
+					"Content-Type": asset.contentType,
+					ETag: etag,
+					"Cache-Control": "public, max-age=86400",
+					"X-Content-Type-Options": "nosniff",
+				},
+				data,
+			);
 		} catch {
 			res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
 			res.end("Asset unavailable");
@@ -1171,7 +1218,7 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 		const pathname = "/" + segments.slice(3).join("/");
 		const method = req.method ?? "GET";
 		if (method !== "GET" && method !== "POST" && method !== "PUT") {
-			sendJson(res, 405, { error: "Phương thức không được hỗ trợ." });
+			sendJson(res, 405, { error: "Phương thức không được hỗ trợ." }, req);
 			return;
 		}
 		touchExpiry(session);
@@ -1184,16 +1231,21 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 				const { dispatchPhoneVoice } = await import("./phone-voice.ts");
 				const request = new Request("http://127.0.0.1" + pathname + url.search, { method, headers, body });
 				const response = await dispatchPhoneVoice(request, session.voiceExamIds ??= new Set());
-				res.writeHead(response.status, {
-					"Content-Type": response.headers.get("Content-Type") ?? "application/json",
-					"Cache-Control": "no-store",
-					"X-Content-Type-Options": "nosniff",
-				});
-				res.end(Buffer.from(await response.arrayBuffer()));
+				sendCompressedPayload(
+					req,
+					res,
+					response.status,
+					{
+						"Content-Type": response.headers.get("Content-Type") ?? "application/json",
+						"Cache-Control": "no-store",
+						"X-Content-Type-Options": "nosniff",
+					},
+					Buffer.from(await response.arrayBuffer()),
+				);
 			} catch (error) {
 				if (!res.headersSent) sendJson(res, error instanceof AttachmentError ? error.status : 500, {
 					error: error instanceof AttachmentError ? error.message : "Chưa xử lý được lượt giọng nói.",
-				});
+				}, req);
 				else res.end();
 			}
 		})();
@@ -1219,9 +1271,9 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 				plannerFile: session.plannerFile,
 				chatsDir: session.chatsDir,
 			});
-			sendJson(res, 200, state);
+			sendJson(res, 200, state, req);
 		} catch {
-			sendJson(res, 500, { error: "Failed to load mobile companion state" });
+			sendJson(res, 500, { error: "Failed to load mobile companion state" }, req);
 		}
 		return;
 	}
@@ -1259,7 +1311,7 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 					chatsDir: session.chatsDir,
 				});
 				touchExpiry(session);
-				sendJson(res, 200, result);
+				sendJson(res, 200, result, req);
 			} catch (err) {
 				if (err instanceof MobileCompanionError) {
 					sendJson(res, err.status, { error: err.message });
@@ -1286,7 +1338,7 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 					chatsDir: session.chatsDir,
 				});
 				touchExpiry(session);
-				sendJson(res, 200, detail);
+				sendJson(res, 200, detail, req);
 			} catch (err) {
 				if (err instanceof MobileCompanionError) {
 					sendJson(res, err.status, { error: err.message });
@@ -1333,7 +1385,7 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 					},
 				);
 				touchExpiry(session);
-				sendJson(res, 200, result);
+				sendJson(res, 200, result, req);
 			} catch (err) {
 				if (err instanceof MobileCompanionError) {
 					sendJson(res, err.status, { error: err.message });
@@ -1377,7 +1429,7 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 					},
 				);
 				touchExpiry(session);
-				sendJson(res, 200, result);
+				sendJson(res, 200, result, req);
 			} catch (err) {
 				if (err instanceof MobileCompanionError) {
 					sendJson(res, err.status, { error: err.message });
@@ -1416,7 +1468,7 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 					size: saved.size,
 					quotedPath: quoteFilePath(saved.path),
 					...(saved.warning ? { warning: saved.warning } : {}),
-				});
+				}, req);
 			} catch (err) {
 				if (err instanceof AttachmentError) {
 					sendJson(res, err.status, { error: err.message });
@@ -1440,7 +1492,7 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 					chatsDir: session.chatsDir,
 				});
 				touchExpiry(session);
-				sendJson(res, 200, result);
+				sendJson(res, 200, result, req);
 			} catch (err) {
 				if (err instanceof AttachmentError) {
 					sendJson(res, err.status, { error: err.message });
@@ -1464,7 +1516,7 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 					chatsDir: session.chatsDir,
 				});
 				touchExpiry(session);
-				sendJson(res, 200, result);
+				sendJson(res, 200, result, req);
 			} catch (err) {
 				if (err instanceof AttachmentError) {
 					sendJson(res, err.status, { error: err.message });
@@ -1496,7 +1548,7 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 					filename: entry.filename,
 					mimeType: entry.mimeType,
 					size: entry.size,
-				});
+				}, req);
 			} catch (err) {
 				if (err instanceof AttachmentError) {
 					sendJson(res, err.status, { error: err.message });

@@ -3,7 +3,6 @@ import fs from "node:fs";
 import http from "node:http";
 import type os from "node:os";
 import path from "node:path";
-import zlib from "node:zlib";
 import { PATHS } from "../../config.ts";
 import {
 	buildWebShareLanUrl,
@@ -19,6 +18,13 @@ import {
 } from "../core/index.ts";
 import { writeFileAtomicSync } from "../store/atomic-write.ts";
 import {
+	appendVaryHeader,
+	COMPRESSIBLE_CONTENT_TYPE_RE,
+	createCompressionTransform,
+	MIN_COMPRESS_BYTES,
+	selectCompressionCodec,
+} from "./http-compression.ts";
+import {
 	defaultPhoneTunnelSpawner,
 	handleActivePhoneCompanionRequest,
 	rankLanAddresses,
@@ -31,9 +37,6 @@ export const WEB_SHARE_TTL_MS = 12 * 60 * 60 * 1000;
 export const WEB_SHARE_NAMED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const WEB_SHARE_COOKIE = "lh_web_share";
 
-const MIN_COMPRESS_BYTES = 512;
-const COMPRESSIBLE_CONTENT_TYPE_RE =
-	/(?:^text\/|application\/(?:json|javascript|ecmascript|xml|xhtml\+xml|wasm|manifest\+json)|image\/svg\+xml|\+json\b|\+xml\b)/i;
 const STATIC_CACHEABLE_ASSET_RE =
 	/^\/(?:fonts|icons|katex)\//i;
 const STATIC_CACHEABLE_EXT_RE =
@@ -417,24 +420,6 @@ function rewriteRedirectLocation(location: string, targetPort: number): string {
 	return match[1] || "/";
 }
 
-function selectCompressionCodec(acceptEncoding: string): "br" | "gzip" | null {
-	if (!acceptEncoding) return null;
-	if (/\bbr\b(?!\s*;\s*q=0(?:\.0+)?\b)/i.test(acceptEncoding)) return "br";
-	if (/\bgzip\b(?!\s*;\s*q=0(?:\.0+)?\b)/i.test(acceptEncoding)) return "gzip";
-	return null;
-}
-
-function appendVaryHeader(existing: string | string[] | number | undefined, token: string): string {
-	const parts = (Array.isArray(existing) ? existing.join(",") : String(existing ?? ""))
-		.split(",")
-		.map((part) => part.trim())
-		.filter(Boolean);
-	if (!parts.some((part) => part.toLowerCase() === token.toLowerCase())) {
-		parts.push(token);
-	}
-	return parts.join(", ");
-}
-
 function headerToString(value: string | string[] | number | undefined): string {
 	if (value === undefined) return "";
 	return Array.isArray(value) ? value.join(",") : String(value);
@@ -552,15 +537,7 @@ function forwardToUpstream(
 				resHeaders["content-encoding"] = codec;
 				resHeaders["vary"] = appendVaryHeader(resHeaders["vary"], "Accept-Encoding");
 
-				const compressor =
-					codec === "br"
-						? zlib.createBrotliCompress({
-								params: {
-									[zlib.constants.BROTLI_PARAM_QUALITY]: 4,
-									[zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
-								},
-							})
-						: zlib.createGzip({ level: 6 });
+				const compressor = createCompressionTransform(codec);
 
 				res.writeHead(statusCode, resHeaders);
 				res.flushHeaders?.();
