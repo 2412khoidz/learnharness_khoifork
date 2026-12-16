@@ -55,7 +55,7 @@ function isUsableBinary(filePath: string): boolean {
 
 /** Find an existing cloudflared executable from env override, app cache, or system PATH. */
 export function findInstalledCloudflared(
-	binDir: string,
+	binDir: string = path.join(/* turbopackIgnore: true */ PATHS.data, "bin"),
 	env: Record<string, string | undefined> = process.env,
 ): string | null {
 	const override = env.CLOUDFLARED_PATH?.trim();
@@ -173,21 +173,40 @@ function isDnsNotFoundError(err: unknown): boolean {
 	return code === "ENOTFOUND" || code === "ENODATA";
 }
 
-function createPublicResolver(): (hostname: string) => Promise<string[]> {
+function createSingleResolver(serverIp: string): (hostname: string) => Promise<string[]> {
 	const resolver = new dns.Resolver({ timeout: 1_500, tries: 1 });
-	resolver.setServers(["1.1.1.1", "8.8.8.8"]);
+	resolver.setServers([serverIp]);
+	return (hostname: string) => resolver.resolve4(hostname);
+}
+
+function createPublicResolver(): (hostname: string) => Promise<string[]> {
+	const resolveCloudflare = createSingleResolver("1.1.1.1");
+	const resolveGoogle = createSingleResolver("8.8.8.8");
 	return async (hostname: string) => {
 		let timer: ReturnType<typeof setTimeout> | null = null;
+		const timeoutPromise = new Promise<never>((_, reject) => {
+			timer = setTimeout(
+				() => reject(Object.assign(new Error("Public DNS timeout"), { code: "ETIMEOUT" })),
+				2_000,
+			);
+		});
 		try {
-			return await Promise.race([
-				resolver.resolve4(hostname),
-				new Promise<string[]>((_, reject) => {
-					timer = setTimeout(
-						() => reject(Object.assign(new Error("Public DNS timeout"), { code: "ETIMEOUT" })),
-						2_000,
-					);
-				}),
+			// Query both 1.1.1.1 and 8.8.8.8 independently so one edge POP caching negative NXDOMAIN does not stall resolution.
+			const settled = await Promise.race([
+				Promise.allSettled([resolveCloudflare(hostname), resolveGoogle(hostname)]),
+				timeoutPromise,
 			]);
+			for (const result of settled) {
+				if (result.status === "fulfilled" && result.value.length > 0) {
+					return result.value;
+				}
+			}
+			const reasons = settled
+				.filter((r): r is PromiseRejectedResult => r.status === "rejected")
+				.map((r) => r.reason);
+			const notFoundErr = reasons.find((err) => isDnsNotFoundError(err));
+			if (notFoundErr) throw notFoundErr;
+			throw reasons[0] ?? Object.assign(new Error("Public DNS unresolved"), { code: "ENOTFOUND" });
 		} finally {
 			if (timer) clearTimeout(timer);
 		}
@@ -247,7 +266,7 @@ async function isExpectedProbeResponse(res: Response, normalizedPing: string): P
 export async function probeTunnelUrl(
 	tunnelUrl: string,
 	pingPath: string,
-	timeoutMs = 4_000,
+	timeoutMs = 6_000,
 	fetchFn: typeof fetch = fetch,
 ): Promise<boolean> {
 	const normalizedPing = pingPath.startsWith("/") ? pingPath : `/${pingPath}`;
@@ -277,7 +296,7 @@ export async function waitForTunnelReadiness(
 	tunnelUrl: string,
 	pingPath: string,
 	isCancelled: () => boolean,
-	timeoutMs = 24_000,
+	timeoutMs = 30_000,
 	deps?: TunnelReadinessDeps,
 ): Promise<boolean> {
 	let hostname = "";
@@ -289,7 +308,9 @@ export async function waitForTunnelReadiness(
 
 	const startTime = Date.now();
 	const deadline = startTime + timeoutMs;
-	const headstartMs = Math.min(6_000, Math.floor(timeoutMs * 0.35));
+	// Wait longer before querying OS DNS when public DNS answers NXDOMAIN (typical 7-15s trycloudflare propagation),
+	// preventing Windows Dnscache from pinning a negative cache entry before propagation completes.
+	const headstartMs = Math.min(14_000, Math.floor(timeoutMs * 0.5));
 	const pollMs = deps?.pollIntervalMs ?? 400;
 	const resolvePublic = deps?.resolvePublic ?? createPublicResolver();
 	const lookupOs = deps?.lookupOs ?? (async (host: string) => (await dns.lookup(host)).address);

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -37,6 +38,9 @@ import {
 	GET as getPhoneRoute,
 	POST as postPhoneRoute,
 } from "../app/api/attachments/phone/route.ts";
+import {
+	defaultPhoneTunnelSpawner,
+} from "../src/server/phone-upload.ts";
 import {
 	findInstalledCloudflared,
 	probeTunnelUrl,
@@ -979,5 +983,112 @@ describe("mobile companion Markdown tables and flashcard rating safeguards", () 
 		} finally {
 			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
+	});
+
+	it("continues to retry and SSH fallback when Cloudflare readiness failure kills child and emits close", async () => {
+		const makeFakeChild = () => {
+			const child = new EventEmitter() as EventEmitter & {
+				stdout: EventEmitter;
+				stderr: EventEmitter;
+				killed: boolean;
+				kill: () => boolean;
+			};
+			child.stdout = new EventEmitter();
+			child.stderr = new EventEmitter();
+			child.killed = false;
+			child.kill = () => {
+				if (!child.killed) {
+					child.killed = true;
+					queueMicrotask(() => child.emit("close", null));
+				}
+				return true;
+			};
+			return child;
+		};
+
+		const spawnedKinds: string[] = [];
+		const readyUrls: string[] = [];
+		const errorMessages: string[] = [];
+		let readinessCalls = 0;
+
+		const handle = defaultPhoneTunnelSpawner(
+			4567,
+			{
+				pingPath: "/__probe/test",
+				onReady: (url) => readyUrls.push(url),
+				onError: (msg) => errorMessages.push(msg),
+			},
+			{
+				cfRetryDelayMs: 5,
+				ensureBinaryFn: async () => "mock-cloudflared",
+				waitForReadinessFn: async () => {
+					readinessCalls++;
+					// Fail Cloudflare attempts 1 & 2, succeed on SSH fallback attempt 3
+					return readinessCalls >= 3;
+				},
+				spawnFn: ((command: string) => {
+					const child = makeFakeChild();
+					const kind = command.includes("cloudflared") ? "cf" : "ssh";
+					spawnedKinds.push(kind);
+					queueMicrotask(() => {
+						if (kind === "cf") {
+							const idx = spawnedKinds.filter((k) => k === "cf").length;
+							child.stderr.emit(
+								"data",
+								`https://cf-attempt-${idx}.trycloudflare.com\nRegistered tunnel connection\n`,
+							);
+						} else {
+							child.stdout.emit(
+								"data",
+								"fallback.app.lhr.life tunneled with tls termination, https://fallback.app.lhr.life\n",
+							);
+						}
+					});
+					return child as unknown as ReturnType<typeof import("node:child_process").spawn>;
+				}) as typeof import("node:child_process").spawn,
+			},
+		);
+
+		try {
+			await new Promise((r) => setTimeout(r, 80));
+			assert.deepEqual(spawnedKinds, ["cf", "cf", "ssh"]);
+			assert.deepEqual(errorMessages, []);
+			assert.deepEqual(readyUrls, ["https://fallback.app.lhr.life"]);
+		} finally {
+			handle.close();
+		}
+	});
+
+	it("avoids poisoning OS DNS cache during initial ENOTFOUND propagation window", async () => {
+		let publicCalls = 0;
+		let osCallsAtResolve = 0;
+		let osCallsTotal = 0;
+
+		const ok = await waitForTunnelReadiness(
+			"https://demo-propagation.trycloudflare.com",
+			"/__probe/test",
+			() => false,
+			300,
+			{
+				pollIntervalMs: 10,
+				resolvePublic: async () => {
+					publicCalls++;
+					if (publicCalls < 3) {
+						throw Object.assign(new Error("queryA ENOTFOUND"), { code: "ENOTFOUND" });
+					}
+					osCallsAtResolve = osCallsTotal;
+					return ["104.16.230.132"];
+				},
+				lookupOs: async () => {
+					osCallsTotal++;
+					return "104.16.230.132";
+				},
+				fetchFn: async () => new Response("ok", { status: 200 }),
+			},
+		);
+
+		assert.equal(ok, true);
+		assert.equal(osCallsAtResolve, 0);
+		assert.doesNotThrow(() => findInstalledCloudflared());
 	});
 });

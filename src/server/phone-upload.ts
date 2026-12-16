@@ -80,8 +80,26 @@ export type PhoneTunnelSpawner = (
 	callbacks: TunnelSpawnerCallbacks,
 ) => { close: () => void };
 
-function startSshTunnel(port: number, callbacks: TunnelSpawnerCallbacks): { close: () => void } {
-	const child = spawn(
+export interface DefaultPhoneTunnelSpawnerDeps {
+	spawnFn?: typeof spawn;
+	ensureBinaryFn?: () => Promise<string | null>;
+	waitForReadinessFn?: typeof waitForTunnelReadiness;
+	cfStartupTimeoutMs?: number;
+	sshStartupTimeoutMs?: number;
+	sshReadinessTimeoutMs?: number;
+	cfRetryDelayMs?: number;
+}
+
+function startSshTunnel(
+	port: number,
+	callbacks: TunnelSpawnerCallbacks,
+	deps?: DefaultPhoneTunnelSpawnerDeps,
+): { close: () => void } {
+	const spawnFn = deps?.spawnFn ?? spawn;
+	const waitFn = deps?.waitForReadinessFn ?? waitForTunnelReadiness;
+	const startupTimeoutMs = deps?.sshStartupTimeoutMs ?? SSH_TUNNEL_STARTUP_TIMEOUT_MS;
+	const readinessTimeoutMs = deps?.sshReadinessTimeoutMs ?? 18_000;
+	const child = spawnFn(
 		/* turbopackIgnore: true */ "ssh",
 		[
 			"-o", "StrictHostKeyChecking=no",
@@ -114,13 +132,20 @@ function startSshTunnel(port: number, callbacks: TunnelSpawnerCallbacks): { clos
 		}
 	};
 
-	const timer = setTimeout(() => {
-		if (settled || closed) return;
+	const failTerminal = (message: string) => {
+		if (closed) return;
+		closed = true;
 		settled = true;
 		verifyGen++;
+		clearTimeout(timer);
 		killChild();
-		callbacks.onError("Cross-network tunnel timed out while starting");
-	}, SSH_TUNNEL_STARTUP_TIMEOUT_MS);
+		callbacks.onError(message);
+	};
+
+	const timer = setTimeout(() => {
+		if (settled || closed) return;
+		failTerminal("Cross-network tunnel timed out while starting");
+	}, startupTimeoutMs);
 	timer.unref?.();
 
 	const handleOutput = (chunk: Buffer | string, isStderr: boolean) => {
@@ -136,11 +161,11 @@ function startSshTunnel(port: number, callbacks: TunnelSpawnerCallbacks): { clos
 			currentUrl = candidate;
 			const myGen = ++verifyGen;
 			clearTimeout(timer);
-			void waitForTunnelReadiness(
+			void waitFn(
 				candidate,
 				callbacks.pingPath || "/",
 				() => closed || myGen !== verifyGen,
-				12_000,
+				readinessTimeoutMs,
 			).then((live) => {
 				if (closed || myGen !== verifyGen) return;
 				if (live) {
@@ -148,9 +173,7 @@ function startSshTunnel(port: number, callbacks: TunnelSpawnerCallbacks): { clos
 					callbacks.onReady(candidate);
 				} else {
 					const wasSettled = settled;
-					settled = true;
-					killChild();
-					callbacks.onError(
+					failTerminal(
 						wasSettled
 							? "localhost.run tunnel rotated and became unreachable"
 							: "localhost.run tunnel URL failed readiness check",
@@ -164,13 +187,11 @@ function startSshTunnel(port: number, callbacks: TunnelSpawnerCallbacks): { clos
 	child.stderr?.on("data", (d) => handleOutput(d, true));
 	child.on("error", (err) => {
 		if (closed || settled) return;
-		settled = true;
-		verifyGen++;
-		clearTimeout(timer);
-		callbacks.onError(err.message || "Failed to launch SSH tunnel");
+		failTerminal(err.message || "Failed to launch SSH tunnel");
 	});
 	child.on("close", (code) => {
 		if (closed) return;
+		closed = true;
 		clearTimeout(timer);
 		verifyGen++;
 		if (!settled) {
@@ -215,8 +236,12 @@ function startCloudflareTunnel(
 	binaryPath: string,
 	callbacks: TunnelSpawnerCallbacks,
 	onPreReadyFailure: (reason?: string) => void,
+	deps?: DefaultPhoneTunnelSpawnerDeps,
 ): { close: () => void } {
-	const child = spawn(
+	const spawnFn = deps?.spawnFn ?? spawn;
+	const waitFn = deps?.waitForReadinessFn ?? waitForTunnelReadiness;
+	const startupTimeoutMs = deps?.cfStartupTimeoutMs ?? CF_TUNNEL_STARTUP_TIMEOUT_MS;
+	const child = spawnFn(
 		/* turbopackIgnore: true */ binaryPath,
 		[
 			"tunnel",
@@ -246,6 +271,8 @@ function startCloudflareTunnel(
 
 	const failStartup = (message?: string) => {
 		if (closed || settled) return;
+		// Mark closed before killing the child so its close event never emits a false post-ready disconnect.
+		closed = true;
 		settled = true;
 		clearTimeout(timer);
 		killChild();
@@ -257,7 +284,7 @@ function startCloudflareTunnel(
 
 	const timer = setTimeout(() => {
 		failStartup("Cloudflare tunnel startup timed out");
-	}, CF_TUNNEL_STARTUP_TIMEOUT_MS);
+	}, startupTimeoutMs);
 	timer.unref?.();
 
 	const maybeVerifyAndReady = () => {
@@ -265,7 +292,7 @@ function startCloudflareTunnel(
 		verifying = true;
 		clearTimeout(timer);
 		const candidateUrl = tunnelUrl;
-		void waitForTunnelReadiness(candidateUrl, callbacks.pingPath || "/", () => closed || settled).then((live) => {
+		void waitFn(candidateUrl, callbacks.pingPath || "/", () => closed || settled).then((live) => {
 			if (closed || settled) return;
 			if (live) {
 				settled = true;
@@ -304,6 +331,7 @@ function startCloudflareTunnel(
 		if (!settled) {
 			failStartup("Cloudflare tunnel exited unexpectedly");
 		} else {
+			closed = true;
 			callbacks.onError(
 				lastErrorDetail
 					? `Cross-network tunnel disconnected (${lastErrorDetail})`
@@ -322,11 +350,17 @@ function startCloudflareTunnel(
 	};
 }
 
-export function defaultPhoneTunnelSpawner(port: number, callbacks: TunnelSpawnerCallbacks): { close: () => void } {
+export function defaultPhoneTunnelSpawner(
+	port: number,
+	callbacks: TunnelSpawnerCallbacks,
+	deps?: DefaultPhoneTunnelSpawnerDeps,
+): { close: () => void } {
 	let closed = false;
 	let activeHandle: { close: () => void } | null = null;
 	let retryTimer: ReturnType<typeof setTimeout> | null = null;
 	let lastCfError: string | undefined;
+	const ensureBinaryFn = deps?.ensureBinaryFn ?? ensureCloudflaredBinary;
+	const retryDelayMs = deps?.cfRetryDelayMs ?? CF_TUNNEL_RETRY_DELAY_MS;
 
 	const startFallback = () => {
 		if (closed) return;
@@ -339,7 +373,7 @@ export function defaultPhoneTunnelSpawner(port: number, callbacks: TunnelSpawner
 						: sshMessage;
 				callbacks.onError(combined);
 			},
-		});
+		}, deps);
 	};
 
 	const launchCloudflareAttempt = (binaryPath: string, attempt: number) => {
@@ -357,19 +391,19 @@ export function defaultPhoneTunnelSpawner(port: number, callbacks: TunnelSpawner
 				retryTimer = setTimeout(() => {
 					retryTimer = null;
 					launchCloudflareAttempt(binaryPath, attempt + 1);
-				}, CF_TUNNEL_RETRY_DELAY_MS);
+				}, retryDelayMs);
 				retryTimer.unref?.();
 				return;
 			}
 			startFallback();
-		});
+		}, deps);
 	};
 
 	if (Date.now() < cfQuickRateLimitedUntil) {
 		lastCfError = "Cloudflare Quick Tunnel temporarily rate-limited (429 cooldown)";
 		startFallback();
 	} else {
-		void ensureCloudflaredBinary()
+		void ensureBinaryFn()
 			.catch(() => null)
 			.then((binaryPath) => {
 				if (closed) return;
@@ -461,6 +495,7 @@ export function startCloudflareNamedTunnel(options: NamedCloudflareTunnelOptions
 
 			const failTunnel = (message: string) => {
 				if (closed) return;
+				closed = true;
 				settled = true;
 				clearTimer();
 				killChild();
@@ -486,8 +521,8 @@ export function startCloudflareNamedTunnel(options: NamedCloudflareTunnelOptions
 					void waitForTunnelReadiness(options.publicUrl, options.callbacks.pingPath || "/", () => closed || settled).then(
 						(live) => {
 							if (closed || settled) return;
-							settled = true;
 							if (live) {
+								settled = true;
 								options.callbacks.onReady(options.publicUrl);
 							} else {
 								failTunnel(
@@ -513,6 +548,7 @@ export function startCloudflareNamedTunnel(options: NamedCloudflareTunnelOptions
 				if (!settled) {
 					failTunnel(`Cloudflare Named Tunnel exited unexpectedly (${code ?? "unknown"})`);
 				} else {
+					closed = true;
 					const msg = lastErrorDetail
 						? `Cloudflare Named Tunnel disconnected (${lastErrorDetail})`
 						: `Cloudflare Named Tunnel disconnected (${code ?? "unknown"})`;
@@ -817,7 +853,7 @@ async function ensureStandbyTunnel(options?: {
 				resetStandbyIdleTimer(standby);
 				return standby;
 			}
-			const checker = options?.healthCheck ?? ((url: string, p: string) => probeTunnelUrl(url, p, 4_000));
+			const checker = options?.healthCheck ?? ((url: string, p: string) => probeTunnelUrl(url, p));
 			const alive = await checker(standby.url, probePath).catch(() => false);
 			if (alive) {
 				standby.lastVerifiedAt = Date.now();
