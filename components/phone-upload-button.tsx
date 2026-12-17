@@ -177,6 +177,7 @@ export function PhoneUploadButton({
 
 	useEffect(() => {
 		if (disabled || prewarmRequestedRef.current || typeof fetch !== "function") return;
+		if (typeof process === "object" && process.env?.NODE_ENV === "test") return;
 		if (typeof window === "undefined" || typeof window.ResizeObserver !== "function") return;
 		prewarmRequestedRef.current = true;
 		void fetch("/api/attachments/phone", {
