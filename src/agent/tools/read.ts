@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import { Type } from "typebox";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
@@ -33,6 +34,16 @@ import { detectSupportedImageMimeTypeFromFile, processImage } from "../image-pro
 
 const MAX_LINES = 2000;
 const MAX_BYTES = 50 * 1024;
+const AUDIO_EXTENSIONS: Readonly<Record<string, string>> = {
+	".mp3": "audio/mpeg",
+	".wav": "audio/wav",
+	".m4a": "audio/mp4",
+	".aac": "audio/aac",
+	".ogg": "audio/ogg",
+	".opus": "audio/opus",
+	".flac": "audio/flac",
+	".webm": "audio/webm",
+};
 
 const readInput = Type.Object({
 	path: Type.String({ minLength: 1, description: "Path to the file to read (relative or absolute)" }),
@@ -124,6 +135,11 @@ export function createReadTool(model?: ReadModel): AgentTool<typeof readInput> {
 		parameters: readInput,
 		execute: serverExecute("read", readInput, async ({ path: rawPath, offset, limit }, { signal }): Promise<string | ImageFileResult> => {
 			const absolute = resolveSourcePath(rawPath);
+			const audioMime = AUDIO_EXTENSIONS[path.extname(absolute).toLowerCase()];
+			if (audioMime) {
+				const stat = await fs.stat(absolute);
+				return `[Audio file: ${path.basename(absolute)} (${formatSize(stat.size)}, ${audioMime}). Binary audio cannot be read as UTF-8 text. Use listening_load_track (or listening_list_tracks) to inspect its timed transcript/cues and pose a listening_question or listening_problem with in-chat audio playback.]`;
+			}
 			const mime = await detectSupportedImageMimeTypeFromFile(absolute);
 			const buffer = await fs.readFile(absolute, { signal });
 			if (mime) {

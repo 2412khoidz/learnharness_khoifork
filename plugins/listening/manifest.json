@@ -1,0 +1,12 @@
+{
+  "apiVersion": 1,
+  "id": "listening",
+  "name": "Listening",
+  "icon": "headphones",
+  "version": "0.1.0",
+  "minAppVersion": "0.9.0",
+  "description": "In-chat listening comprehension, gap-fill, and dictation powered by local audio tracks and synced WebVTT/SRT captions with automatic word-level grading.",
+  "main": "main.js",
+  "backend": "backend.cjs",
+  "styles": "styles.css"
+}

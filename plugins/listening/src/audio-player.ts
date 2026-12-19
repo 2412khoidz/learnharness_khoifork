@@ -1,0 +1,347 @@
+import { formatTimestamp } from "./vtt.ts";
+
+export interface PlaybackTelemetry {
+  replayCount: number;
+  playbackRate: number;
+}
+
+export interface ListeningAudioPlayerHandle {
+  playRange(fromSec: number, toSec: number, speed?: number): void;
+  pause(): void;
+  getTelemetry(): PlaybackTelemetry;
+  dispose(): void;
+}
+
+const SPEEDS = [0.75, 0.85, 1, 1.25] as const;
+
+export function buildListeningAudioUrl(audioPath: string): string {
+  return `/api/listening/audio?path=${encodeURIComponent(audioPath)}`;
+}
+
+/**
+ * HTML5 <audio> clip player clamped to [startSec, endSec].
+ * Designed for low-latency playback on both Electron desktop and older browsers
+ * over Web Share (Firefox on macOS / Mac Pro 2013).
+ */
+export function createListeningAudioPlayer(
+  container: HTMLElement,
+  options: {
+    audioPath: string;
+    trackTitle: string;
+    startSec: number;
+    endSec: number;
+    compact?: boolean;
+    signal: AbortSignal;
+    onTelemetry?: (telemetry: PlaybackTelemetry) => void;
+    onTimeUpdate?: (currentSec: number) => void;
+  },
+): ListeningAudioPlayerHandle {
+  const doc = container.ownerDocument;
+  const win = doc.defaultView;
+  const clipStart = Math.max(0, Number.isFinite(options.startSec) ? options.startSec : 0);
+  const clipEnd = Math.max(clipStart + 0.5, Number.isFinite(options.endSec) ? options.endSec : clipStart + 10);
+
+  let activeStart = clipStart;
+  let activeEnd = clipEnd;
+  let loopEnabled = false;
+  let replayCount = 0;
+  let playbackRate = 1;
+  let playing = false;
+  let disposed = false;
+  let pendingPlayAfterMetadata = false;
+  let timerId: ReturnType<typeof setInterval> | null = null;
+
+  const root = doc.createElement("div");
+  root.className = options.compact ? "lh-listening-player lh-listening-player--compact" : "lh-listening-player";
+
+  const topRow = doc.createElement("div");
+  topRow.className = "lh-listening-player__meta";
+  const titleEl = doc.createElement("span");
+  titleEl.className = "lh-listening-player__title";
+  titleEl.textContent = options.trackTitle;
+  const rangeEl = doc.createElement("span");
+  rangeEl.className = "lh-listening-player__range";
+  rangeEl.textContent = `${formatTimestamp(clipStart)} – ${formatTimestamp(clipEnd)}`;
+  const statsEl = doc.createElement("span");
+  statsEl.className = "lh-listening-player__replays";
+  statsEl.textContent = "Chưa nghe";
+  topRow.append(titleEl, rangeEl, statsEl);
+
+  const controls = doc.createElement("div");
+  controls.className = "lh-listening-player__controls";
+
+  const playBtn = doc.createElement("button");
+  playBtn.type = "button";
+  playBtn.className = "lh-listening-btn lh-listening-btn--primary";
+  playBtn.setAttribute("aria-label", "Play audio clip");
+  playBtn.textContent = "▶ Nghe";
+
+  const backBtn = doc.createElement("button");
+  backBtn.type = "button";
+  backBtn.className = "lh-listening-btn";
+  backBtn.setAttribute("aria-label", "Rewind 2 seconds");
+  backBtn.textContent = "↺ -2s";
+
+  const loopBtn = doc.createElement("button");
+  loopBtn.type = "button";
+  loopBtn.className = "lh-listening-btn";
+  loopBtn.setAttribute("aria-pressed", "false");
+  loopBtn.setAttribute("aria-label", "Loop clip");
+  loopBtn.textContent = "Lặp";
+
+  const speedGroup = doc.createElement("div");
+  speedGroup.className = "lh-listening-player__speeds";
+  const speedButtons = new Map<number, HTMLButtonElement>();
+  for (const speed of SPEEDS) {
+    const btn = doc.createElement("button");
+    btn.type = "button";
+    btn.className = speed === 1 ? "lh-listening-speed is-active" : "lh-listening-speed";
+    btn.textContent = `${speed}×`;
+    btn.setAttribute("aria-pressed", speed === 1 ? "true" : "false");
+    btn.addEventListener("click", () => {
+      setSpeed(speed);
+    });
+    speedButtons.set(speed, btn);
+    speedGroup.append(btn);
+  }
+
+  controls.append(playBtn, backBtn, loopBtn, speedGroup);
+
+  const progressRow = doc.createElement("div");
+  progressRow.className = "lh-listening-player__progress";
+  const scrubber = doc.createElement("input");
+  scrubber.type = "range";
+  scrubber.className = "lh-listening-player__scrubber";
+  scrubber.min = "0";
+  scrubber.max = String(Math.max(0.5, clipEnd - clipStart));
+  scrubber.step = "0.05";
+  scrubber.value = "0";
+  scrubber.setAttribute("aria-label", "Audio progress");
+  const timeEl = doc.createElement("span");
+  timeEl.className = "lh-listening-player__time";
+  timeEl.textContent = `0:00 / ${formatTimestamp(clipEnd - clipStart)}`;
+  progressRow.append(scrubber, timeEl);
+
+  const errorEl = doc.createElement("div");
+  errorEl.className = "lh-listening-player__error";
+  errorEl.hidden = true;
+
+  const audio = doc.createElement("audio");
+  audio.preload = "metadata";
+  audio.src = buildListeningAudioUrl(options.audioPath);
+
+  root.append(topRow, controls, progressRow, errorEl);
+  container.append(root);
+
+  const emitTelemetry = () => {
+    statsEl.textContent = replayCount > 0 ? `Đã nghe ${replayCount} lần` : "Chưa nghe";
+    options.onTelemetry?.({ replayCount, playbackRate });
+  };
+
+  const updateUiForTime = (sec: number) => {
+    const duration = Math.max(0.5, activeEnd - activeStart);
+    const rel = Math.max(0, Math.min(duration, sec - activeStart));
+    scrubber.max = String(duration);
+    scrubber.value = String(rel);
+    timeEl.textContent = `${formatTimestamp(rel)} / ${formatTimestamp(duration)}`;
+    options.onTimeUpdate?.(sec);
+  };
+
+  const stopTimer = () => {
+    if (timerId !== null) {
+      clearInterval(timerId);
+      timerId = null;
+    }
+  };
+
+  const setPlayingState = (next: boolean) => {
+    playing = next;
+    playBtn.textContent = next ? "⏸ Dừng" : "▶ Nghe";
+    playBtn.setAttribute("aria-label", next ? "Pause audio clip" : "Play audio clip");
+    if (!next) stopTimer();
+  };
+
+  const seekSafely = (sec: number) => {
+    const target = Math.max(0, sec);
+    if (audio.readyState >= 1) {
+      try { audio.currentTime = target; } catch { /* wait for metadata */ }
+    }
+    updateUiForTime(target);
+  };
+
+  const setSpeed = (speed: number) => {
+    playbackRate = speed;
+    try { audio.playbackRate = speed; } catch { /* ignore */ }
+    for (const [val, btn] of speedButtons) {
+      const active = val === speed;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+    emitTelemetry();
+  };
+
+  const monitorBounds = () => {
+    if (disposed || !playing) return;
+    const now = audio.currentTime;
+    updateUiForTime(now);
+    if (now >= activeEnd + 0.06) {
+      if (loopEnabled) {
+        replayCount++;
+        emitTelemetry();
+        seekSafely(activeStart);
+      } else {
+        audio.pause();
+        seekSafely(activeStart);
+        setPlayingState(false);
+      }
+    }
+  };
+
+  const startPlayback = (fromSec: number, toSec: number, countReplay: boolean) => {
+    if (disposed) return;
+    activeStart = Math.max(0, fromSec);
+    activeEnd = Math.max(activeStart + 0.3, toSec);
+    rangeEl.textContent = `${formatTimestamp(activeStart)} – ${formatTimestamp(activeEnd)}`;
+    errorEl.hidden = true;
+    if (countReplay) {
+      replayCount++;
+      emitTelemetry();
+    }
+    try { audio.playbackRate = playbackRate; } catch { /* ignore */ }
+    if (audio.readyState < 1) {
+      pendingPlayAfterMetadata = true;
+      audio.load();
+      return;
+    }
+    seekSafely(activeStart);
+    const playPromise = audio.play();
+    setPlayingState(true);
+    stopTimer();
+    timerId = setInterval(monitorBounds, 60);
+    if (playPromise && typeof playPromise.catch === "function") {
+      void playPromise.catch(() => {
+        if (!disposed) {
+          setPlayingState(false);
+          errorEl.textContent = "Không phát được file âm thanh. Bấm thử lại.";
+          errorEl.hidden = false;
+        }
+      });
+    }
+  };
+
+  audio.addEventListener("loadedmetadata", () => {
+    if (disposed) return;
+    if (pendingPlayAfterMetadata) {
+      pendingPlayAfterMetadata = false;
+      startPlayback(activeStart, activeEnd, false);
+    } else {
+      seekSafely(activeStart);
+    }
+  });
+
+  audio.addEventListener("timeupdate", () => {
+    if (disposed) return;
+    monitorBounds();
+  });
+
+  audio.addEventListener("ended", () => {
+    if (disposed) return;
+    if (loopEnabled) {
+      replayCount++;
+      emitTelemetry();
+      seekSafely(activeStart);
+      void audio.play().catch(() => setPlayingState(false));
+    } else {
+      seekSafely(activeStart);
+      setPlayingState(false);
+    }
+  });
+
+  audio.addEventListener("error", () => {
+    if (disposed) return;
+    setPlayingState(false);
+    errorEl.textContent = "Không tải được audio từ máy chủ. Kiểm tra file nguồn hoặc kết nối Web Share.";
+    errorEl.hidden = false;
+  });
+
+  playBtn.addEventListener("click", () => {
+    if (disposed) return;
+    if (playing) {
+      audio.pause();
+      setPlayingState(false);
+      return;
+    }
+    const resumeFrom = audio.currentTime > activeStart + 0.15 && audio.currentTime < activeEnd - 0.15
+      ? audio.currentTime
+      : activeStart;
+    const isFreshStart = resumeFrom <= activeStart + 0.15;
+    if (isFreshStart) {
+      startPlayback(clipStart, clipEnd, true);
+    } else {
+      try { audio.playbackRate = playbackRate; } catch { /* ignore */ }
+      const p = audio.play();
+      setPlayingState(true);
+      stopTimer();
+      timerId = setInterval(monitorBounds, 60);
+      if (p && typeof p.catch === "function") void p.catch(() => setPlayingState(false));
+    }
+  });
+
+  backBtn.addEventListener("click", () => {
+    if (disposed) return;
+    const nextPos = Math.max(activeStart, audio.currentTime - 2);
+    seekSafely(nextPos);
+    if (!playing) {
+      startPlayback(nextPos, activeEnd, true);
+    }
+  });
+
+  loopBtn.addEventListener("click", () => {
+    loopEnabled = !loopEnabled;
+    loopBtn.classList.toggle("is-active", loopEnabled);
+    loopBtn.setAttribute("aria-pressed", loopEnabled ? "true" : "false");
+  });
+
+  scrubber.addEventListener("input", () => {
+    const rel = Number(scrubber.value);
+    if (Number.isFinite(rel)) {
+      seekSafely(activeStart + rel);
+    }
+  });
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    stopTimer();
+    options.signal.removeEventListener("abort", dispose);
+    try {
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+    } catch { /* ignore */ }
+    if (win) {
+      root.remove();
+    } else {
+      root.remove();
+    }
+  };
+  options.signal.addEventListener("abort", dispose, { once: true });
+
+  return {
+    playRange(fromSec: number, toSec: number, speed?: number) {
+      if (typeof speed === "number" && Number.isFinite(speed)) {
+        setSpeed(speed);
+      }
+      startPlayback(fromSec, toSec, true);
+    },
+    pause() {
+      if (disposed) return;
+      audio.pause();
+      setPlayingState(false);
+    },
+    getTelemetry() {
+      return { replayCount, playbackRate };
+    },
+    dispose,
+  };
+}

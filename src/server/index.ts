@@ -23,6 +23,7 @@ export { runCapacityExperiments } from "./planner-capacity-experiments.ts";
 export { readMistakes, writeMistakes, updateMistakes } from "../store/mistakes.ts";
 export { AnalysisUnavailable } from "./mistake-analysis.ts";
 export * from "./backup.ts";
+export * from "./listening-audio.ts";
 export * from "./session-notes-bridge.ts";
 export * from "./epub-import.ts";
 export * from "./phone-companion.ts";
