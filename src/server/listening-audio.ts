@@ -69,16 +69,10 @@ function streamFileRange(filePath: string, start: number, end: number, signal?: 
 
 /**
  * Stream a learner's local audio file with HTTP Range (206 Partial Content),
- * ETag caching, and desktop/Web-Share access checks.
- *
- * Security: uses the exact `resolveSourcePath` guard shared by read/pdf tools
- * and restricts served files strictly to whitelisted audio extensions.
+ * ETag caching, and `resolveSourcePath` security checks.
+ * Caller must already have authenticated the request (desktop capability or Mobile Companion session token).
  */
-export async function serveListeningAudio(request: Request): Promise<Response> {
-	const refusal = apiRequestRefusal(request);
-	if (refusal) {
-		return Response.json({ error: refusal }, { status: 403, headers: { "Cache-Control": "no-store" } });
-	}
+export async function serveAuthorizedListeningAudio(request: Request): Promise<Response> {
 	const method = request.method.toUpperCase();
 	if (method !== "GET" && method !== "HEAD") {
 		return Response.json({ error: "Method not allowed." }, { status: 405, headers: { Allow: "GET, HEAD" } });
@@ -162,4 +156,16 @@ export async function serveListeningAudio(request: Request): Promise<Response> {
 	};
 	if (method === "HEAD") return new Response(null, { status: 200, headers });
 	return new Response(streamFileRange(absolute, 0, stat.size - 1, request.signal), { status: 200, headers });
+}
+
+/**
+ * Desktop/Web-Share entry point wrapping `serveAuthorizedListeningAudio` with
+ * the standard `apiRequestRefusal` capability check.
+ */
+export async function serveListeningAudio(request: Request): Promise<Response> {
+	const refusal = apiRequestRefusal(request);
+	if (refusal) {
+		return Response.json({ error: refusal }, { status: 403, headers: { "Cache-Control": "no-store" } });
+	}
+	return serveAuthorizedListeningAudio(request);
 }

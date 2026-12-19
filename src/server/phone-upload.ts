@@ -1498,6 +1498,61 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 		return;
 	}
 
+	if ((req.method === "GET" || req.method === "HEAD") && segments.length === 4 && segments[2] === "companion" && segments[3] === "listening-audio") {
+		void (async () => {
+			const controller = new AbortController();
+			const onClose = () => {
+				if (!res.writableEnded) controller.abort();
+			};
+			res.on("close", onClose);
+			try {
+				const { serveAuthorizedListeningAudio } = await import("./listening-audio.ts");
+				const reqHeaders = new Headers();
+				if (typeof req.headers.range === "string") reqHeaders.set("range", req.headers.range);
+				if (typeof req.headers["if-none-match"] === "string") reqHeaders.set("if-none-match", req.headers["if-none-match"]);
+				const webReq = new Request(`http://127.0.0.1/api/listening/audio${url.search}`, {
+					method: req.method,
+					headers: reqHeaders,
+					signal: controller.signal,
+				});
+				const webRes = await serveAuthorizedListeningAudio(webReq);
+				touchExpiry(session);
+				const outHeaders: http.OutgoingHttpHeaders = {};
+				webRes.headers.forEach((value, key) => {
+					outHeaders[key] = value;
+				});
+				res.writeHead(webRes.status, outHeaders);
+				if (req.method === "HEAD" || !webRes.body) {
+					res.end();
+					return;
+				}
+				const reader = webRes.body.getReader();
+				try {
+					for (;;) {
+						const { done, value } = await reader.read();
+						if (done || controller.signal.aborted) break;
+						if (!res.write(value)) {
+							await new Promise<void>((resolve) => res.once("drain", resolve));
+						}
+					}
+				} finally {
+					void reader.cancel().catch(() => {});
+					reader.releaseLock();
+				}
+				if (!res.writableEnded) res.end();
+			} catch {
+				if (!res.headersSent) {
+					sendJson(res, 500, { error: "Failed to stream listening audio" });
+				} else if (!res.destroyed) {
+					res.destroy();
+				}
+			} finally {
+				res.removeListener("close", onClose);
+			}
+		})();
+		return;
+	}
+
 	if (req.method === "GET" && segments.length === 4 && segments[2] === "companion" && segments[3] === "session") {
 		void (async () => {
 			try {
@@ -1529,6 +1584,7 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 					note?: unknown;
 					selectedValues?: unknown;
 					dontKnow?: unknown;
+					listeningSubmission?: unknown;
 				};
 				const selectedValues = Array.isArray(body.selectedValues)
 					? body.selectedValues.filter((v): v is string => typeof v === "string")
@@ -1536,6 +1592,10 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 				const attachmentPaths = Array.isArray(body.attachmentPaths)
 					? body.attachmentPaths.filter((v): v is string => typeof v === "string")
 					: undefined;
+				const listeningSubmission =
+					body.listeningSubmission && typeof body.listeningSubmission === "object" && !Array.isArray(body.listeningSubmission)
+						? (body.listeningSubmission as Parameters<typeof appendMobileCompanionSessionNoteOrReply>[0]["listeningSubmission"])
+						: undefined;
 				const result = await appendMobileCompanionSessionNoteOrReply(
 					{
 						chatId: typeof body.chatId === "string" ? body.chatId : "",
@@ -1544,6 +1604,7 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 						note: typeof body.note === "string" ? body.note : undefined,
 						selectedValues,
 						dontKnow: body.dontKnow === true,
+						listeningSubmission,
 					},
 					{
 						flashcardsFile: session.flashcardsFile,

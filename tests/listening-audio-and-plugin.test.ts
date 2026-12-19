@@ -5,6 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { serveListeningAudio } from "../src/server/listening-audio.ts";
+import { getMobileCompanionSessionDetail } from "../src/server/phone-companion.ts";
+import { closePhoneUploadSession, createPhoneUploadSession } from "../src/server/phone-upload.ts";
 import { closeWebShareSession, startWebShareSession } from "../src/server/web-share.ts";
 import { readTool } from "../src/agent/tools/read.ts";
 import { groupCuesIntoSegments, parseCaptions } from "../plugins/listening/src/vtt.ts";
@@ -373,6 +375,154 @@ describe("Listening plugin VTT parser, grader, library, and backend", () => {
 			cleanup();
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("Mobile Companion Listening integration", () => {
+	it("serves Range 206 audio on /p/<token>/companion/listening-audio and blocks wrong tokens", async () => {
+		const dir = makeTempDir("lh-mc-listening-");
+		const mp3Path = path.join(dir, "empower-11-01.mp3");
+		const payload = Buffer.from("ID3-MOBILE-COMPANION-AUDIO-0123456789ABCDEF");
+		fs.writeFileSync(mp3Path, payload);
+		const session = await createPhoneUploadSession({
+			enableTunnel: false,
+			attachmentsDir: dir,
+			chatsDir: dir,
+			flashcardsFile: path.join(dir, "fc.json"),
+			examPrepFile: path.join(dir, "ep.json"),
+		});
+		try {
+			const unauth = await fetch(`http://127.0.0.1:${session.port}/p/wrong-token/companion/listening-audio?path=${encodeURIComponent(mp3Path)}`);
+			assert.equal(unauth.status, 404);
+
+			const res = await fetch(
+				`http://127.0.0.1:${session.port}/p/${session.token}/companion/listening-audio?path=${encodeURIComponent(mp3Path)}`,
+				{ headers: { Range: "bytes=4-19" } },
+			);
+			assert.equal(res.status, 206);
+			assert.equal(res.headers.get("content-type"), "audio/mpeg");
+			assert.equal(res.headers.get("content-range"), `bytes 4-19/${payload.length}`);
+			assert.equal(Buffer.from(await res.arrayBuffer()).toString("utf8"), "MOBILE-COMPANION");
+		} finally {
+			closePhoneUploadSession(session.sessionId);
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("projects spoiler-free pendingListening and rich answered listening diff in session detail", () => {
+		const dir = makeTempDir("lh-mc-detail-");
+		const chatId = "chat-listen-detail";
+		const payload = {
+			mode: "gap-fill",
+			audioPath: "C:\\Audio\\Track-11-01.mp3",
+			trackTitle: "Unit 11 · Track 11-01",
+			startSec: 19.713,
+			endSec: 25.376,
+			transcript: "I remembered she was in The Legend of Tarzan, but I haven’t seen the film.",
+			gapTemplate: "I remembered she ___ in The Legend of Tarzan, but I ___ seen the film.",
+			expectedBlanks: ["was", "haven’t"],
+			cues: [{ startSec: 19.713, endSec: 25.376, speaker: "Maggie", text: "I remembered she was in The Legend of Tarzan, but I haven’t seen the film." }],
+			focusPoints: ["weak form: haven't"],
+		};
+		const snapshot = {
+			protocolVersion: 2,
+			requiresGrading: true,
+			pluginId: "listening",
+			typeId: "listening",
+			label: "Listening",
+			variant: "probe",
+			questionId: "q-listen-1",
+			occurrence: { messageId: "m-1", contentIndex: 0, toolCallId: "tc-1", toolName: "listening_probe" },
+			contractVersion: 1,
+			input: { question: "Nghe và điền từ còn thiếu", payload },
+			questionSchema: { type: "object" },
+			answerSchema: { type: "object" },
+			showThinking: false,
+			requiresAnswerRefinement: false,
+		};
+
+		try {
+			// Pending state: MUST NOT leak transcript or expectedBlanks!
+			const pendingRecord = {
+				id: chatId,
+				title: "Tiếng Anh Hà Meo",
+				kind: "teach",
+				createdAt: new Date().toISOString(),
+				updatedAt: new Date().toISOString(),
+				messages: [
+					{
+						id: "m-1",
+						role: "assistant",
+						timestamp: 1,
+						stopReason: "toolUse",
+						content: [{ type: "toolCall", id: "tc-1", name: "listening_probe", arguments: { question: "Nghe và điền từ còn thiếu", payload } }],
+						lhQuestions: { "0": snapshot },
+					},
+				],
+			};
+			fs.writeFileSync(path.join(dir, `${chatId}.json`), JSON.stringify(pendingRecord));
+			const detail = getMobileCompanionSessionDetail(chatId, { chatsDir: dir });
+			assert.ok(detail.pendingListening, "pendingListening must be populated");
+			assert.equal(detail.pendingListening?.mode, "gap-fill");
+			assert.equal(detail.pendingListening?.blankCount, 2);
+			assert.equal(detail.pendingListening?.blankHints?.length, 2);
+			const serialized = JSON.stringify(detail.pendingListening);
+			assert.equal(serialized.includes("haven’t"), false, "pending view must not leak expected blank answer");
+			assert.equal(serialized.includes("transcript"), false, "pending view must not leak transcript");
+			assert.equal(detail.pendingQuestionPrompt, null, "should not duplicate pending prompt");
+
+			// Answered state: MUST include graded diff and transcript cues!
+			const answeredRecord = {
+				...pendingRecord,
+				messages: [
+					...pendingRecord.messages,
+					{
+						id: "m-2",
+						role: "toolResult",
+						toolCallId: "tc-1",
+						toolName: "listening_probe",
+						timestamp: 2,
+						isError: false,
+						lhQuestionOccurrence: snapshot.occurrence,
+						content: [{ type: "text", text: "graded" }],
+						details: {
+							kind: "plugin-question",
+							questionId: "q-listen-1",
+							pluginId: "listening",
+							typeId: "listening",
+							contractVersion: 1,
+							answer: { blanks: ["was", "hadn't"], replayCount: 2, playbackRate: 0.75 },
+							grading: {
+								result: {
+									mode: "gap-fill",
+									status: "partial",
+									accuracy: 50,
+									replayCount: 2,
+									playbackRate: 0.75,
+									usedHint: false,
+									blankResults: [
+										{ index: 0, expected: "was", actual: "was", correct: true },
+										{ index: 1, expected: "haven’t", actual: "hadn't", correct: false },
+									],
+									summary: "1/2 blanks correct (50%) · replays: 2 · speed: 0.75x",
+								},
+							},
+							answeredAt: new Date().toISOString(),
+						},
+					},
+				],
+			};
+			fs.writeFileSync(path.join(dir, `${chatId}.json`), JSON.stringify(answeredRecord));
+			const answeredDetail = getMobileCompanionSessionDetail(chatId, { chatsDir: dir });
+			assert.equal(answeredDetail.pendingListening, null);
+			const userMsg = answeredDetail.messages.find(m => m.id === "m-2");
+			assert.ok(userMsg?.listening, "answered listening card metadata must be attached");
+			assert.equal(userMsg?.listening?.transcript, payload.transcript);
+			assert.equal(userMsg?.listening?.cues?.length, 1);
+			assert.equal((userMsg?.listening?.grade as { accuracy?: number })?.accuracy, 50);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
 		}
 	});
 });

@@ -245,6 +245,48 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
   .phone-voice-form .field { font-size:16px; }
   .phone-voice-controls { display:flex; gap:6px; flex-wrap:wrap; padding:8px 0; }
   #phone-voice-transcript { white-space:pre-wrap; overflow-wrap:anywhere; }
+  .l-card { min-width: 0; max-width: 100%; overflow-x: hidden; padding: 12px 13px; border-radius: 14px; border: 1px solid var(--border); background: var(--card); margin-bottom: 10px; display: flex; flex-direction: column; gap: 9px; }
+  .l-card.is-pending { border-color: var(--accent); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04); }
+  .l-tags { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+  .l-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); color: var(--muted); font-size: 11px; font-weight: 600; }
+  .l-pill.mode { color: var(--fg); }
+  .l-pill.ok { color: var(--success); border-color: color-mix(in srgb, var(--success) 45%, var(--border)); background: color-mix(in srgb, var(--success) 10%, var(--bg)); }
+  .l-pill.warn { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 45%, var(--border)); background: color-mix(in srgb, var(--warning) 10%, var(--bg)); }
+  .l-pill.err { color: var(--error); border-color: color-mix(in srgb, var(--error) 45%, var(--border)); background: color-mix(in srgb, var(--error) 10%, var(--bg)); }
+  .l-player { display: flex; flex-direction: column; gap: 8px; padding: 10px 11px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg); }
+  .l-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+  .l-title { color: var(--fg); font-weight: 700; }
+  .l-replays { margin-left: auto; font-size: 11px; }
+  .l-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .l-btn { min-height: 40px; padding: 6px 11px; border-radius: 9px; border: 1px solid var(--border); background: var(--card); color: var(--fg); font-size: 13px; font-weight: 600; cursor: pointer; }
+  .l-btn.primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+  .l-btn.active { background: var(--hover); border-color: var(--primary); }
+  .l-speeds { display: inline-flex; margin-left: auto; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; }
+  .l-speed { min-height: 40px; padding: 4px 8px; border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer; }
+  .l-speed.active { background: var(--primary); color: var(--primary-fg); }
+  .l-prog { display: flex; align-items: center; gap: 8px; }
+  .l-scrub { flex: 1; min-width: 0; accent-color: var(--primary); height: 22px; }
+  .l-time { font-family: var(--font-mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .l-err { font-size: 12px; color: var(--error); }
+  .l-hint-row { display: flex; justify-content: flex-end; }
+  .l-link { border: 0; background: transparent; color: var(--muted); font-size: 12.5px; cursor: pointer; padding: 2px 4px; text-decoration: underline; }
+  .l-hint-box { padding: 8px 10px; border-radius: 9px; border: 1px dashed var(--border); background: var(--bg); font-family: var(--font-mono); font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+  .l-textarea { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-family: inherit; font-size: 16px; line-height: 1.45; min-height: 76px; resize: vertical; }
+  .l-gap-box { padding: 10px 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); font-size: 15px; line-height: 2.1; white-space: pre-wrap; }
+  .l-gap-input { display: inline-block; margin: 0 3px; padding: 2px 6px; border: 0; border-bottom: 2px solid var(--primary); border-radius: 4px 4px 0 0; background: var(--card); color: var(--fg); font-family: inherit; font-size: 16px; line-height: 1.35; max-width: 100%; }
+  .l-diff { padding: 9px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); font-size: 14px; line-height: 1.75; }
+  .l-tok { display: inline-block; padding: 1px 4px; border-radius: 4px; margin: 1px 2px 1px 0; }
+  .l-tok.ok { background: color-mix(in srgb, var(--success) 16%, transparent); }
+  .l-tok.sub { background: color-mix(in srgb, var(--error) 15%, transparent); }
+  .l-tok.miss { background: color-mix(in srgb, var(--warning) 20%, transparent); text-decoration: underline; }
+  .l-tok.ins { background: rgba(120, 120, 120, 0.16); color: var(--muted); }
+  .l-transcript { border: 1px solid var(--border); border-radius: 10px; padding: 7px 9px; background: var(--bg); }
+  .l-transcript > summary { font-size: 12px; font-weight: 600; color: var(--muted); cursor: pointer; }
+  .l-cues { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; }
+  .l-cue { display: flex; align-items: baseline; gap: 7px; width: 100%; padding: 6px 7px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--fg); font-size: 13.5px; text-align: left; cursor: pointer; }
+  .l-cue.is-ev { border-color: color-mix(in srgb, var(--success) 45%, transparent); background: color-mix(in srgb, var(--success) 10%, transparent); }
+  .l-cue.is-playing { border-color: var(--primary); background: var(--hover); font-weight: 600; }
+  .l-cue-time { font-family: var(--font-mono); font-size: 11px; color: var(--muted); flex-shrink: 0; }
   .hidden { display: none !important; }
   .error-box { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--error); background: var(--card); font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
 </style>
@@ -567,6 +609,8 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
 
         <div id="reader-busy" class="pulse hidden">Tutor is thinking and composing a response...</div>
         <div id="reader-messages" class="msg-list"></div>
+
+        <div id="reader-listening-wrap" class="l-card is-pending hidden"></div>
 
         <div id="reader-pending-wrap" class="q-card hidden">
           <div class="mono" style="font-size:10px;font-weight:700;text-transform:uppercase;color:var(--warning);margin-bottom:4px" id="reader-pending-kind">Tutor Check</div>
@@ -952,7 +996,10 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     pollGen: 0,
     companionSeq: 0,
     ratingInFlight: false,
-    pollTimer: null
+    pollTimer: null,
+    listeningPlayers: [],
+    pendingListeningSig: "",
+    pendingListeningPlayer: null
   };
   var voiceSavedSession = null;
   document.addEventListener("lh-phone-voice-saved", function (event) {
@@ -1736,6 +1783,630 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     }, 1200);
   }
 
+  function formatSec(sec) {
+    var s = (typeof sec === "number" && isFinite(sec) && sec > 0) ? Math.floor(sec) : 0;
+    var m = Math.floor(s / 60);
+    var r = s % 60;
+    return m + ":" + (r < 10 ? "0" : "") + r;
+  }
+
+  function stopMobileListeningPlayers(list) {
+    if (!list) return;
+    while (list.length) {
+      var p = list.pop();
+      try { if (p && p.dispose) p.dispose(); } catch (e) {}
+    }
+  }
+
+  function createMobileListeningPlayer(container, opts) {
+    var clipStart = Math.max(0, isFinite(opts.startSec) ? opts.startSec : 0);
+    var clipEnd = Math.max(clipStart + 0.5, isFinite(opts.endSec) ? opts.endSec : clipStart + 10);
+    var activeStart = clipStart;
+    var activeEnd = clipEnd;
+    var loop = false;
+    var replays = 0;
+    var speed = 1;
+    var playing = false;
+    var disposed = false;
+    var pendingSeek = null;
+    var timer = null;
+
+    var box = document.createElement("div");
+    box.className = "l-player";
+
+    var meta = document.createElement("div");
+    meta.className = "l-meta";
+    var titleEl = document.createElement("span");
+    titleEl.className = "l-title";
+    titleEl.textContent = opts.trackTitle || "Audio";
+    var rangeEl = document.createElement("span");
+    rangeEl.textContent = formatSec(clipStart) + " – " + formatSec(clipEnd);
+    var replayEl = document.createElement("span");
+    replayEl.className = "l-replays";
+    replayEl.textContent = "Chưa nghe";
+    meta.appendChild(titleEl);
+    meta.appendChild(rangeEl);
+    meta.appendChild(replayEl);
+
+    var controls = document.createElement("div");
+    controls.className = "l-controls";
+    var playBtn = document.createElement("button");
+    playBtn.type = "button";
+    playBtn.className = "l-btn primary";
+    playBtn.textContent = "▶ Nghe";
+    var backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "l-btn";
+    backBtn.textContent = "↺ -2s";
+    var loopBtn = document.createElement("button");
+    loopBtn.type = "button";
+    loopBtn.className = "l-btn";
+    loopBtn.textContent = "Lặp";
+
+    var speeds = [0.75, 0.85, 1, 1.25];
+    var speedWrap = document.createElement("div");
+    speedWrap.className = "l-speeds";
+    var speedBtns = [];
+    speeds.forEach(function (val) {
+      var sb = document.createElement("button");
+      sb.type = "button";
+      sb.className = "l-speed" + (val === 1 ? " active" : "");
+      sb.textContent = val + "×";
+      sb.addEventListener("click", function () { setSpeed(val); });
+      speedBtns.push({ val: val, el: sb });
+      speedWrap.appendChild(sb);
+    });
+    controls.appendChild(playBtn);
+    controls.appendChild(backBtn);
+    controls.appendChild(loopBtn);
+    controls.appendChild(speedWrap);
+
+    var prog = document.createElement("div");
+    prog.className = "l-prog";
+    var scrub = document.createElement("input");
+    scrub.type = "range";
+    scrub.className = "l-scrub";
+    scrub.min = "0";
+    scrub.max = String(Math.max(0.5, clipEnd - clipStart));
+    scrub.step = "0.05";
+    scrub.value = "0";
+    var timeEl = document.createElement("span");
+    timeEl.className = "l-time";
+    timeEl.textContent = "0:00 / " + formatSec(clipEnd - clipStart);
+    prog.appendChild(scrub);
+    prog.appendChild(timeEl);
+
+    var errEl = document.createElement("div");
+    errEl.className = "l-err hidden";
+
+    var audio = document.createElement("audio");
+    audio.preload = "metadata";
+    audio.setAttribute("playsinline", "");
+    audio.src = COMPANION_URL + "/listening-audio?path=" + encodeURIComponent(opts.audioPath || "");
+
+    box.appendChild(meta);
+    box.appendChild(controls);
+    box.appendChild(prog);
+    box.appendChild(errEl);
+    container.appendChild(box);
+
+    function emitTel() {
+      replayEl.textContent = replays > 0 ? ("Đã nghe " + replays + " lần") : "Chưa nghe";
+      if (opts.onTelemetry) opts.onTelemetry({ replayCount: replays, playbackRate: speed });
+    }
+    function updateTime(sec) {
+      var dur = Math.max(0.5, activeEnd - activeStart);
+      var rel = Math.max(0, Math.min(dur, sec - activeStart));
+      scrub.max = String(dur);
+      scrub.value = String(rel);
+      timeEl.textContent = formatSec(rel) + " / " + formatSec(dur);
+      if (opts.onTimeUpdate) opts.onTimeUpdate(sec);
+    }
+    function stopTimer() {
+      if (timer) { clearInterval(timer); timer = null; }
+    }
+    function setPlaying(next) {
+      playing = next;
+      playBtn.textContent = next ? "⏸ Dừng" : "▶ Nghe";
+      if (!next) stopTimer();
+    }
+    function seek(sec) {
+      var target = Math.max(0, sec);
+      if (audio.readyState >= 1) {
+        try { audio.currentTime = target; } catch (e) {}
+      }
+      updateTime(target);
+    }
+    function setSpeed(val) {
+      speed = val;
+      try { audio.playbackRate = val; } catch (e) {}
+      speedBtns.forEach(function (item) {
+        item.el.classList.toggle("active", item.val === val);
+      });
+      emitTel();
+    }
+    function monitor() {
+      if (disposed || !playing) return;
+      var now = audio.currentTime;
+      updateTime(now);
+      if (now >= activeEnd + 0.06) {
+        if (loop) {
+          replays++;
+          emitTel();
+          seek(activeStart);
+        } else {
+          audio.pause();
+          seek(activeStart);
+          setPlaying(false);
+        }
+      }
+    }
+    function startPlay(fromSec, toSec, count) {
+      if (disposed) return;
+      activeStart = Math.max(0, fromSec);
+      activeEnd = Math.max(activeStart + 0.3, toSec);
+      rangeEl.textContent = formatSec(activeStart) + " – " + formatSec(activeEnd);
+      errEl.classList.add("hidden");
+      if (count) { replays++; emitTel(); }
+      try { audio.playbackRate = speed; } catch (e) {}
+      if (audio.readyState < 1) {
+        pendingSeek = activeStart;
+        audio.muted = activeStart > 0.15;
+      } else {
+        pendingSeek = null;
+        audio.muted = false;
+        seek(activeStart);
+      }
+      var p = audio.play();
+      setPlaying(true);
+      stopTimer();
+      timer = setInterval(monitor, 60);
+      if (p && typeof p.catch === "function") {
+        p.catch(function () {
+          if (!disposed) {
+            audio.muted = false;
+            setPlaying(false);
+            errEl.textContent = "Không phát được âm thanh. Chạm thử lại.";
+            errEl.classList.remove("hidden");
+          }
+        });
+      }
+    }
+
+    audio.addEventListener("loadedmetadata", function () {
+      if (disposed) return;
+      try { audio.playbackRate = speed; } catch (e) {}
+      if (pendingSeek !== null) {
+        var target = pendingSeek;
+        pendingSeek = null;
+        seek(target);
+        if (target <= 0.15) audio.muted = false;
+      } else {
+        seek(activeStart);
+        audio.muted = false;
+      }
+    });
+    audio.addEventListener("seeked", function () {
+      if (!disposed && audio.muted) audio.muted = false;
+    });
+    audio.addEventListener("timeupdate", monitor);
+    audio.addEventListener("ended", function () {
+      if (disposed) return;
+      if (loop) {
+        replays++;
+        emitTel();
+        seek(activeStart);
+        var p = audio.play();
+        if (p && p.catch) p.catch(function () { setPlaying(false); });
+      } else {
+        seek(activeStart);
+        setPlaying(false);
+      }
+    });
+    audio.addEventListener("error", function () {
+      if (disposed) return;
+      audio.muted = false;
+      setPlaying(false);
+      errEl.textContent = "Không tải được audio. Kiểm tra kết nối hoặc file nguồn trên máy tính.";
+      errEl.classList.remove("hidden");
+    });
+
+    playBtn.addEventListener("click", function () {
+      if (disposed) return;
+      if (playing) { audio.pause(); setPlaying(false); return; }
+      var fresh = audio.currentTime <= activeStart + 0.15 || audio.currentTime >= activeEnd - 0.15;
+      if (fresh) {
+        startPlay(clipStart, clipEnd, true);
+      } else {
+        try { audio.playbackRate = speed; } catch (e) {}
+        var p = audio.play();
+        setPlaying(true);
+        stopTimer();
+        timer = setInterval(monitor, 60);
+        if (p && p.catch) p.catch(function () { setPlaying(false); });
+      }
+    });
+    backBtn.addEventListener("click", function () {
+      if (disposed) return;
+      var nextPos = Math.max(activeStart, audio.currentTime - 2);
+      seek(nextPos);
+      if (!playing) startPlay(nextPos, activeEnd, true);
+    });
+    loopBtn.addEventListener("click", function () {
+      loop = !loop;
+      loopBtn.classList.toggle("active", loop);
+    });
+    scrub.addEventListener("input", function () {
+      var rel = Number(scrub.value);
+      if (isFinite(rel)) seek(activeStart + rel);
+    });
+
+    return {
+      playRange: function (fromSec, toSec, spd) {
+        if (typeof spd === "number" && isFinite(spd)) setSpeed(spd);
+        startPlay(fromSec, toSec, true);
+      },
+      pause: function () { if (!disposed) { audio.pause(); setPlaying(false); } },
+      dispose: function () {
+        if (disposed) return;
+        disposed = true;
+        stopTimer();
+        try { audio.pause(); audio.removeAttribute("src"); audio.load(); } catch (e) {}
+        box.remove();
+      }
+    };
+  }
+
+  function renderMobileListeningResultCard(container, info) {
+    var card = document.createElement("div");
+    card.className = "l-card";
+    card.style.marginTop = "6px";
+    card.style.marginBottom = "0";
+
+    var tags = document.createElement("div");
+    tags.className = "l-tags";
+    var modePill = document.createElement("span");
+    modePill.className = "l-pill mode";
+    modePill.textContent = info.mode === "gap-fill" ? "Điền từ" : (info.mode === "dictation" ? "Nghe chép" : "Nghe hiểu");
+    tags.appendChild(modePill);
+
+    var grade = info.grade || null;
+    if (grade && grade.status) {
+      var pct = typeof grade.accuracy === "number" ? (grade.accuracy + "% · ") : "";
+      var badge = document.createElement("span");
+      badge.className = "l-pill " + (grade.status === "passed" ? "ok" : (grade.status === "partial" ? "warn" : "err"));
+      badge.textContent = grade.status === "passed" ? (pct + "Chính xác") : (grade.status === "partial" ? (pct + "Gần đúng") : (pct + "Cần nghe lại"));
+      tags.appendChild(badge);
+    }
+    card.appendChild(tags);
+
+    var playerWrap = document.createElement("div");
+    card.appendChild(playerWrap);
+    var cueRows = [];
+    var player = createMobileListeningPlayer(playerWrap, {
+      audioPath: info.audioPath,
+      trackTitle: info.trackTitle,
+      startSec: info.startSec,
+      endSec: info.endSec,
+      onTimeUpdate: function (sec) {
+        cueRows.forEach(function (row) {
+          row.el.classList.toggle("is-playing", sec >= row.startSec - 0.05 && sec <= row.endSec + 0.05);
+        });
+      }
+    });
+    state.listeningPlayers.push(player);
+
+    var quick = document.createElement("div");
+    quick.className = "l-controls";
+    var slowBtn = document.createElement("button");
+    slowBtn.type = "button";
+    slowBtn.className = "l-btn";
+    slowBtn.textContent = "🐢 Chậm 0.75×";
+    slowBtn.addEventListener("click", function () { player.playRange(info.startSec, info.endSec, 0.75); });
+    quick.appendChild(slowBtn);
+    if (typeof info.evidenceStartSec === "number" && typeof info.evidenceEndSec === "number" && info.evidenceEndSec > info.evidenceStartSec) {
+      var evBtn = document.createElement("button");
+      evBtn.type = "button";
+      evBtn.className = "l-btn active";
+      evBtn.textContent = "🎯 Đoạn đáp án";
+      evBtn.addEventListener("click", function () { player.playRange(info.evidenceStartSec, info.evidenceEndSec, 0.85); });
+      quick.appendChild(evBtn);
+    }
+    card.appendChild(quick);
+
+    if (grade) {
+      var diff = document.createElement("div");
+      diff.className = "l-diff";
+      if (grade.mode === "dictation" && Array.isArray(grade.tokens)) {
+        grade.tokens.forEach(function (tok) {
+          var span = document.createElement("span");
+          if (tok.kind === "match") {
+            span.className = "l-tok ok";
+            span.textContent = tok.expected || tok.actual || "";
+          } else if (tok.kind === "substituted") {
+            span.className = "l-tok sub";
+            span.innerHTML = "<del>" + escapeHtml(tok.actual || "") + "</del> <strong>" + escapeHtml(tok.expected || "") + "</strong>";
+          } else if (tok.kind === "missed") {
+            span.className = "l-tok miss";
+            span.textContent = tok.expected || "";
+          } else {
+            span.className = "l-tok ins";
+            span.innerHTML = "<del>" + escapeHtml(tok.actual || "") + "</del>";
+          }
+          diff.appendChild(span);
+        });
+      } else if (grade.mode === "gap-fill" && Array.isArray(grade.blankResults) && info.gapTemplate) {
+        var parts = info.gapTemplate.split("___");
+        parts.forEach(function (seg, idx) {
+          if (seg) diff.appendChild(document.createTextNode(seg));
+          if (idx < parts.length - 1) {
+            var res = grade.blankResults[idx];
+            var chip = document.createElement("span");
+            if (res && res.correct) {
+              chip.className = "l-tok ok";
+              chip.textContent = res.actual || res.expected || "";
+            } else if (res) {
+              chip.className = "l-tok sub";
+              chip.innerHTML = res.actual
+                ? ("<del>" + escapeHtml(res.actual) + "</del> → <strong>" + escapeHtml(res.expected || "") + "</strong>")
+                : ("[thiếu: " + escapeHtml(res.expected || "") + "]");
+            }
+            diff.appendChild(chip);
+          }
+        });
+      } else if (grade.mode === "comprehension") {
+        var line = document.createElement("div");
+        line.textContent = grade.submittedText || info.submittedText || "";
+        diff.appendChild(line);
+        if (grade.expectedAnswer && grade.status !== "passed") {
+          var exp = document.createElement("div");
+          exp.style.color = "var(--success)";
+          exp.style.fontWeight = "600";
+          exp.textContent = "Đáp án đúng: " + grade.expectedAnswer;
+          diff.appendChild(exp);
+        }
+      }
+      if (grade.summary) {
+        var sum = document.createElement("div");
+        sum.className = "muted";
+        sum.style.fontSize = "11px";
+        sum.style.marginTop = "4px";
+        sum.textContent = grade.summary;
+        diff.appendChild(sum);
+      }
+      card.appendChild(diff);
+    }
+
+    var tr = document.createElement("details");
+    tr.className = "l-transcript";
+    tr.open = true;
+    var summary = document.createElement("summary");
+    summary.textContent = "Lời thoại gốc (chạm từng câu để nghe lại)";
+    tr.appendChild(summary);
+    if (Array.isArray(info.cues) && info.cues.length) {
+      var list = document.createElement("div");
+      list.className = "l-cues";
+      info.cues.forEach(function (cue) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        var isEv = typeof info.evidenceStartSec === "number" && typeof info.evidenceEndSec === "number" &&
+          cue.endSec > info.evidenceStartSec && cue.startSec < info.evidenceEndSec;
+        btn.className = "l-cue" + (isEv ? " is-ev" : "");
+        btn.innerHTML = "<span class='l-cue-time'>" + formatSec(cue.startSec) + "</span><span>" + escapeHtml(cue.speaker ? (cue.speaker + ": " + cue.text) : cue.text) + "</span>";
+        btn.addEventListener("click", function () { player.playRange(cue.startSec, cue.endSec); });
+        cueRows.push({ el: btn, startSec: cue.startSec, endSec: cue.endSec });
+        list.appendChild(btn);
+      });
+      tr.appendChild(list);
+    } else {
+      var p = document.createElement("p");
+      p.style.margin = "6px 0 0";
+      p.style.fontSize = "13px";
+      p.textContent = info.transcript;
+      tr.appendChild(p);
+    }
+    card.appendChild(tr);
+    container.appendChild(card);
+  }
+
+  function renderMobilePendingListening(pl) {
+    var wrap = byId("reader-listening-wrap");
+    if (!pl) {
+      if (state.pendingListeningPlayer) {
+        state.pendingListeningPlayer.dispose();
+        state.pendingListeningPlayer = null;
+      }
+      state.pendingListeningSig = "";
+      wrap.classList.add("hidden");
+      wrap.innerHTML = "";
+      return;
+    }
+    var sig = pl.kind + ":" + pl.id + ":" + (pl.occurrence ? pl.occurrence.toolCallId : "");
+    wrap.classList.remove("hidden");
+    if (state.pendingListeningSig === sig && wrap.children.length > 0) return;
+
+    if (state.pendingListeningPlayer) {
+      state.pendingListeningPlayer.dispose();
+      state.pendingListeningPlayer = null;
+    }
+    state.pendingListeningSig = sig;
+    wrap.innerHTML = "";
+
+    var ans = { replayCount: 0, playbackRate: 1, usedHint: false, blanks: [], text: "", choiceIndex: -1 };
+    var tags = document.createElement("div");
+    tags.className = "l-tags";
+    var kindPill = document.createElement("span");
+    kindPill.className = "l-pill mode";
+    kindPill.textContent = "LISTENING · " + (pl.mode === "gap-fill" ? "Điền từ" : (pl.mode === "dictation" ? "Nghe chép" : "Nghe hiểu"));
+    tags.appendChild(kindPill);
+    (pl.focusPoints || []).forEach(function (fp) {
+      var fpEl = document.createElement("span");
+      fpEl.className = "l-pill";
+      fpEl.textContent = fp;
+      tags.appendChild(fpEl);
+    });
+    wrap.appendChild(tags);
+
+    if (pl.prompt) {
+      var promptEl = document.createElement("div");
+      promptEl.className = "rich";
+      promptEl.style.fontSize = "14px";
+      promptEl.innerHTML = renderRichMath(pl.prompt);
+      wrap.appendChild(promptEl);
+    }
+
+    var playerWrap = document.createElement("div");
+    wrap.appendChild(playerWrap);
+    state.pendingListeningPlayer = createMobileListeningPlayer(playerWrap, {
+      audioPath: pl.audioPath,
+      trackTitle: pl.trackTitle,
+      startSec: pl.startSec,
+      endSec: pl.endSec,
+      onTelemetry: function (tel) {
+        ans.replayCount = Math.max(ans.replayCount, tel.replayCount || 0);
+        ans.playbackRate = tel.playbackRate || 1;
+      }
+    });
+
+    var submitBtn = document.createElement("button");
+    submitBtn.type = "button";
+    submitBtn.className = "btn btn-primary btn-block";
+    submitBtn.textContent = "Submit answer";
+    submitBtn.disabled = true;
+
+    function syncSubmit() {
+      if (pl.mode === "gap-fill") {
+        submitBtn.disabled = !ans.blanks.some(function (b) { return (b || "").trim().length > 0; });
+      } else if (pl.mode === "comprehension" && pl.choices && pl.choices.length) {
+        submitBtn.disabled = ans.choiceIndex < 0;
+      } else {
+        submitBtn.disabled = !(ans.text || "").trim();
+      }
+    }
+
+    var hintShown = false;
+    if (pl.mode === "gap-fill" && pl.gapTemplate && pl.blankCount) {
+      var blankInputs = [];
+      for (var bi = 0; bi < pl.blankCount; bi++) ans.blanks.push("");
+      var hintRow = document.createElement("div");
+      hintRow.className = "l-hint-row";
+      var hintBtn = document.createElement("button");
+      hintBtn.type = "button";
+      hintBtn.className = "l-link";
+      hintBtn.textContent = "💡 Gợi ý chữ đầu";
+      hintRow.appendChild(hintBtn);
+      wrap.appendChild(hintRow);
+
+      var gapBox = document.createElement("div");
+      gapBox.className = "l-gap-box";
+      var parts = pl.gapTemplate.split("___");
+      parts.forEach(function (seg, idx) {
+        if (seg) gapBox.appendChild(document.createTextNode(seg));
+        if (idx < parts.length - 1) {
+          var inp = document.createElement("input");
+          inp.type = "text";
+          inp.className = "l-gap-input";
+          inp.autocomplete = "off";
+          inp.setAttribute("autocapitalize", "off");
+          inp.setAttribute("spellcheck", "false");
+          inp.style.width = ((pl.blankLengths && pl.blankLengths[idx]) || 10) + "ch";
+          inp.placeholder = "(" + (idx + 1) + ")";
+          (function (i) {
+            inp.addEventListener("input", function () {
+              ans.blanks[i] = inp.value;
+              syncSubmit();
+            });
+          })(idx);
+          blankInputs.push(inp);
+          gapBox.appendChild(inp);
+        }
+      });
+      hintBtn.addEventListener("click", function () {
+        hintShown = !hintShown;
+        if (hintShown) ans.usedHint = true;
+        hintBtn.textContent = hintShown ? "Ẩn gợi ý chữ đầu" : "💡 Gợi ý chữ đầu";
+        blankInputs.forEach(function (inp, i) {
+          inp.placeholder = (hintShown && pl.blankHints && pl.blankHints[i]) ? pl.blankHints[i] : ("(" + (i + 1) + ")");
+        });
+      });
+      wrap.appendChild(gapBox);
+    } else if (pl.mode === "comprehension" && pl.choices && pl.choices.length) {
+      var letters = ["A", "B", "C", "D", "E", "F"];
+      var choiceWrap = document.createElement("div");
+      var btns = [];
+      pl.choices.forEach(function (choiceText, idx) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "q-opt";
+        b.innerHTML = "<span class='mono' style='font-weight:700'>" + (letters[idx] || (idx + 1)) + ".</span><span>" + escapeHtml(choiceText) + "</span>";
+        b.addEventListener("click", function () {
+          ans.choiceIndex = idx;
+          btns.forEach(function (node, j) { node.classList.toggle("selected", j === idx); });
+          syncSubmit();
+        });
+        btns.push(b);
+        choiceWrap.appendChild(b);
+      });
+      wrap.appendChild(choiceWrap);
+    } else {
+      if (pl.mode === "dictation" && pl.hintText) {
+        var dHintRow = document.createElement("div");
+        dHintRow.className = "l-hint-row";
+        var dHintBtn = document.createElement("button");
+        dHintBtn.type = "button";
+        dHintBtn.className = "l-link";
+        dHintBtn.textContent = "💡 Gợi ý chữ đầu";
+        var dHintBox = document.createElement("div");
+        dHintBox.className = "l-hint-box hidden";
+        dHintBox.textContent = pl.hintText;
+        dHintBtn.addEventListener("click", function () {
+          hintShown = !hintShown;
+          if (hintShown) ans.usedHint = true;
+          dHintBox.classList.toggle("hidden", !hintShown);
+          dHintBtn.textContent = hintShown ? "Ẩn gợi ý chữ đầu" : "💡 Gợi ý chữ đầu";
+        });
+        dHintRow.appendChild(dHintBtn);
+        wrap.appendChild(dHintRow);
+        wrap.appendChild(dHintBox);
+      }
+      var ta = document.createElement("textarea");
+      ta.className = "l-textarea";
+      ta.setAttribute("autocapitalize", "off");
+      ta.setAttribute("spellcheck", "false");
+      ta.placeholder = pl.mode === "dictation"
+        ? "Nghe rồi gõ lại nguyên văn những gì bạn nghe được..."
+        : "Nghe rồi nhập câu trả lời của bạn...";
+      ta.addEventListener("input", function () {
+        ans.text = ta.value;
+        syncSubmit();
+      });
+      wrap.appendChild(ta);
+    }
+
+    submitBtn.addEventListener("click", function () {
+      if (submitBtn.disabled) return;
+      if (state.pendingListeningPlayer) state.pendingListeningPlayer.pause();
+      var cleanAns = {
+        replayCount: ans.replayCount,
+        playbackRate: ans.playbackRate,
+        usedHint: ans.usedHint
+      };
+      if (pl.mode === "gap-fill") cleanAns.blanks = ans.blanks;
+      else if (pl.mode === "comprehension" && pl.choices && pl.choices.length) cleanAns.choiceIndex = ans.choiceIndex;
+      else cleanAns.text = (ans.text || "").trim();
+
+      sendMobileSessionAction({
+        listeningSubmission: {
+          kind: pl.kind,
+          id: pl.id,
+          occurrence: pl.occurrence,
+          answer: cleanAns
+        }
+      }, submitBtn);
+    });
+    wrap.appendChild(submitBtn);
+  }
+
   function renderSessionDetail(detail) {
     state.activeSession = detail;
     state.selectedOptions = [];
@@ -1752,9 +2423,10 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     var msgBox = byId("reader-messages");
     var msgs = detail.messages || [];
     var sig = (detail.id || "") + "::" + msgs.map(function (m) {
-      return (m.id || "") + ":" + (m.role || "") + ":" + (m.text || "").length;
+      return (m.id || "") + ":" + (m.role || "") + ":" + (m.text || "").length + ":" + (m.listening ? "L" : "");
     }).join("|");
     if (msgBox.dataset.sig !== sig || !msgBox.children.length) {
+      stopMobileListeningPlayers(state.listeningPlayers);
       msgBox.dataset.sig = sig;
       msgBox.innerHTML = "";
       if (!msgs.length) {
@@ -1763,12 +2435,19 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
         msgs.forEach(function (m) {
           var el = document.createElement("div");
           el.className = "msg " + (m.role === "user" ? "user" : "assistant");
-          el.innerHTML = "<div class='msg-role'>" + (m.role === "user" ? "You" : "Tutor") + "</div><div class='rich'>" + renderRichMath(m.text) + "</div>";
+          if (m.listening) {
+            el.innerHTML = "<div class='msg-role'>Listening</div>";
+            renderMobileListeningResultCard(el, m.listening);
+          } else {
+            el.innerHTML = "<div class='msg-role'>" + (m.role === "user" ? "You" : "Tutor") + "</div><div class='rich'>" + renderRichMath(m.text) + "</div>";
+          }
           msgBox.appendChild(el);
         });
         msgBox.scrollTop = msgBox.scrollHeight;
       }
     }
+
+    renderMobilePendingListening(detail.pendingListening || null);
 
     var pendingWrap = byId("reader-pending-wrap");
     var pq = detail.pendingQuestion;
@@ -1778,7 +2457,9 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     var optsContainer = byId("reader-pending-options");
     optsContainer.innerHTML = "";
 
-    if (pq) {
+    if (detail.pendingListening) {
+      pendingWrap.classList.add("hidden");
+    } else if (pq) {
       pendingWrap.classList.remove("hidden");
       byId("reader-pending-kind").textContent = pq.tool === "quiz" || pq.kind === "quiz" ? "Check Question" : (pq.kind === "explain" ? "Explain in Your Words" : "Question");
       byId("reader-pending-text").innerHTML = renderRichMath(pq.question || promptFallback || "");
@@ -2009,6 +2690,8 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
 
   byId("reader-back").addEventListener("click", function () {
     stopPolling();
+    stopMobileListeningPlayers(state.listeningPlayers);
+    renderMobilePendingListening(null);
     state.activeSession = null;
     state.readerAttachments = [];
     renderAttachmentChips("reader");

@@ -48,7 +48,7 @@ export function createListeningAudioPlayer(
   let playbackRate = 1;
   let playing = false;
   let disposed = false;
-  let pendingPlayAfterMetadata = false;
+  let pendingSeekSec: number | null = null;
   let timerId: ReturnType<typeof setInterval> | null = null;
 
   const root = doc.createElement("div");
@@ -128,6 +128,7 @@ export function createListeningAudioPlayer(
 
   const audio = doc.createElement("audio");
   audio.preload = "metadata";
+  audio.setAttribute("playsinline", "");
   audio.src = buildListeningAudioUrl(options.audioPath);
 
   root.append(topRow, controls, progressRow, errorEl);
@@ -209,11 +210,15 @@ export function createListeningAudioPlayer(
     }
     try { audio.playbackRate = playbackRate; } catch { /* ignore */ }
     if (audio.readyState < 1) {
-      pendingPlayAfterMetadata = true;
-      audio.load();
-      return;
+      // iOS Safari requires audio.play() synchronously inside the tap gesture.
+      // Mute briefly when starting past 0s so there is no stray blip before seek settles.
+      pendingSeekSec = activeStart;
+      audio.muted = activeStart > 0.15;
+    } else {
+      pendingSeekSec = null;
+      audio.muted = false;
+      seekSafely(activeStart);
     }
-    seekSafely(activeStart);
     const playPromise = audio.play();
     setPlayingState(true);
     stopTimer();
@@ -221,6 +226,7 @@ export function createListeningAudioPlayer(
     if (playPromise && typeof playPromise.catch === "function") {
       void playPromise.catch(() => {
         if (!disposed) {
+          audio.muted = false;
           setPlayingState(false);
           errorEl.textContent = "Không phát được file âm thanh. Bấm thử lại.";
           errorEl.hidden = false;
@@ -231,12 +237,21 @@ export function createListeningAudioPlayer(
 
   audio.addEventListener("loadedmetadata", () => {
     if (disposed) return;
-    if (pendingPlayAfterMetadata) {
-      pendingPlayAfterMetadata = false;
-      startPlayback(activeStart, activeEnd, false);
+    try { audio.playbackRate = playbackRate; } catch { /* ignore */ }
+    if (pendingSeekSec !== null) {
+      const target = pendingSeekSec;
+      pendingSeekSec = null;
+      seekSafely(target);
+      if (target <= 0.15) audio.muted = false;
     } else {
       seekSafely(activeStart);
+      audio.muted = false;
     }
+  });
+
+  audio.addEventListener("seeked", () => {
+    if (disposed) return;
+    if (audio.muted) audio.muted = false;
   });
 
   audio.addEventListener("timeupdate", () => {

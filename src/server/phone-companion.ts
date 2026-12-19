@@ -9,16 +9,24 @@ import { emit } from "../core/events.ts";
 import type { ExamPrepPatch, ExamPrepStatus } from "../core/exam-prep.ts";
 import { quoteFilePath } from "../core/file-paths.ts";
 import {
+	activeProblemOccurrenceOf,
 	activeProblemOf,
 	danglingQuestionOf,
 	failedOutputCallIds,
 	newGraphContextMessage,
 	newUserMessage,
+	pendingPluginQuestionOf,
 	userFacingTextOf,
 } from "../core/native-messages.ts";
 import { QUESTION_TOOLS, toolQuestionKind } from "../core/pending.ts";
-import { readPluginProblemSubmission } from "../core/plugin-problems.ts";
-import { readPluginQuestionAnswer, readPluginQuestionCancellation } from "../core/plugin-questions.ts";
+import { readPluginProblemSnapshot, readPluginProblemSubmission, type PluginProblemSnapshot } from "../core/plugin-problems.ts";
+import {
+	readPluginQuestionAnswer,
+	readPluginQuestionCancellation,
+	readPluginQuestionMessageAnnotation,
+	type PluginQuestionOccurrence,
+	type PluginQuestionSnapshot,
+} from "../core/plugin-questions.ts";
 import type { GraphStore } from "../core/ports.ts";
 import {
 	buildAnswer,
@@ -73,11 +81,68 @@ export interface MobileCompanionSessionItem {
 	lastAssistantSnippet: string;
 }
 
+export interface MobileListeningCueItem {
+	startSec: number;
+	endSec: number;
+	text: string;
+	speaker?: string;
+}
+
+export interface MobileListeningResultView {
+	trackTitle: string;
+	audioPath: string;
+	startSec: number;
+	endSec: number;
+	mode: "dictation" | "gap-fill" | "comprehension";
+	transcript: string;
+	cues?: MobileListeningCueItem[];
+	gapTemplate?: string;
+	evidenceStartSec?: number;
+	evidenceEndSec?: number;
+	grade?: Record<string, unknown> | null;
+	gradeError?: string;
+	submittedText?: string;
+}
+
+export interface MobilePendingListening {
+	kind: "question" | "problem";
+	id: string;
+	occurrence: PluginQuestionOccurrence;
+	prompt: string;
+	mode: "dictation" | "gap-fill" | "comprehension";
+	trackTitle: string;
+	audioPath: string;
+	startSec: number;
+	endSec: number;
+	gapTemplate?: string;
+	blankCount?: number;
+	blankLengths?: number[];
+	blankHints?: string[];
+	hintText?: string;
+	choices?: string[];
+	focusPoints?: string[];
+}
+
+export interface MobileListeningSubmissionInput {
+	kind: "question" | "problem";
+	id: string;
+	occurrence: PluginQuestionOccurrence;
+	answer: {
+		text?: string;
+		blanks?: string[];
+		choiceIndex?: number;
+		replayCount?: number;
+		playbackRate?: number;
+		usedHint?: boolean;
+	};
+}
+
 export interface MobileCompanionMessageItem {
 	id: string;
 	role: "user" | "assistant";
 	text: string;
 	timestamp?: number;
+	listening?: MobileListeningResultView;
 }
 
 export interface MobilePendingQuestion {
@@ -98,6 +163,7 @@ export interface MobileCompanionSessionDetail {
 	busy: boolean;
 	pendingQuestionPrompt: string | null;
 	pendingQuestion?: MobilePendingQuestion | null;
+	pendingListening?: MobilePendingListening | null;
 	messageCount: number;
 	messages: MobileCompanionMessageItem[];
 }
@@ -912,6 +978,24 @@ function extractQuestionToolResultUserText(msg: {
 
 	const pluginAnswer = readPluginQuestionAnswer(msg.details);
 	if (pluginAnswer) {
+		if (pluginAnswer.pluginId === "listening" && pluginAnswer.typeId === "listening") {
+			const ans = (pluginAnswer.answer && typeof pluginAnswer.answer === "object" && !Array.isArray(pluginAnswer.answer))
+				? (pluginAnswer.answer as { text?: unknown; blanks?: unknown[]; choiceIndex?: unknown })
+				: {};
+			const gradeRes = pluginAnswer.grading && "result" in pluginAnswer.grading && pluginAnswer.grading.result && typeof pluginAnswer.grading.result === "object"
+				? (pluginAnswer.grading.result as { summary?: unknown; submittedText?: unknown })
+				: null;
+			if (typeof gradeRes?.submittedText === "string" && gradeRes.submittedText.trim()) {
+				return gradeRes.submittedText.trim();
+			}
+			if (typeof ans.text === "string" && ans.text.trim()) return ans.text.trim();
+			if (Array.isArray(ans.blanks)) {
+				const joined = ans.blanks.map((b) => String(b ?? "").trim()).filter(Boolean).join(" / ");
+				if (joined) return joined;
+			}
+			if (typeof gradeRes?.summary === "string" && gradeRes.summary.trim()) return gradeRes.summary.trim();
+			return "[Submitted listening answer]";
+		}
 		const rawAnswer = typeof pluginAnswer.answer === "string"
 			? pluginAnswer.answer.trim()
 			: JSON.stringify(pluginAnswer.answer);
@@ -986,6 +1070,22 @@ function extractCustomUserText(msg: { customType?: unknown; content?: unknown; d
 	if (msg.customType === "plugin-problem-submission") {
 		const sub = readPluginProblemSubmission(msg.details);
 		if (!sub) return null;
+		if (sub.pluginId === "listening" && sub.typeId === "listening") {
+			const ans = (sub.submission && typeof sub.submission === "object" && !Array.isArray(sub.submission))
+				? (sub.submission as { text?: unknown; blanks?: unknown[] })
+				: {};
+			const procRes = sub.processing && "result" in sub.processing && sub.processing.result && typeof sub.processing.result === "object"
+				? (sub.processing.result as { summary?: unknown; submittedText?: unknown })
+				: null;
+			if (typeof procRes?.submittedText === "string" && procRes.submittedText.trim()) return procRes.submittedText.trim();
+			if (typeof ans.text === "string" && ans.text.trim()) return ans.text.trim();
+			if (Array.isArray(ans.blanks)) {
+				const joined = ans.blanks.map((b) => String(b ?? "").trim()).filter(Boolean).join(" / ");
+				if (joined) return joined;
+			}
+			if (typeof procRes?.summary === "string" && procRes.summary.trim()) return procRes.summary.trim();
+			return "[Submitted listening practice]";
+		}
 		const parts: string[] = [];
 		if (typeof sub.submission === "string" && sub.submission.trim()) {
 			parts.push(sub.submission.trim());
@@ -999,6 +1099,135 @@ function extractCustomUserText(msg: { customType?: unknown; content?: unknown; d
 	return null;
 }
 
+interface RawListeningPayload {
+	mode?: unknown;
+	audioPath?: unknown;
+	trackTitle?: unknown;
+	startSec?: unknown;
+	endSec?: unknown;
+	transcript?: unknown;
+	cues?: unknown;
+	gapTemplate?: unknown;
+	expectedBlanks?: unknown;
+	choices?: unknown;
+	evidenceStartSec?: unknown;
+	evidenceEndSec?: unknown;
+	focusPoints?: unknown;
+}
+
+function makeMobileListeningHint(text: string): string {
+	const cleaned = text
+		.replace(/[\u2018\u2019\u2032\u02BC]/g, "'")
+		.split(/\r?\n/)
+		.map((line) => line.replace(/^\s*[A-Za-z][A-Za-z0-9 .'-]{0,20}:\s+/, ""))
+		.join(" ")
+		.trim();
+	return cleaned.replace(/[A-Za-z0-9\u00C0-\u024F\u1E00-\u1EFF][A-Za-z0-9'\u00C0-\u024F\u1E00-\u1EFF]*/g, (word) => {
+		if (word.length <= 1) return word;
+		return `${word[0]}${"_".repeat(Math.min(word.length - 1, 6))}`;
+	});
+}
+
+function asListeningMode(val: unknown): "dictation" | "gap-fill" | "comprehension" | null {
+	return val === "dictation" || val === "gap-fill" || val === "comprehension" ? val : null;
+}
+
+/** Build a spoiler-free pending Listening view (never includes raw transcript or answers). */
+function toPendingListening(
+	kind: "question" | "problem",
+	id: string,
+	occurrence: PluginQuestionOccurrence,
+	prompt: string,
+	rawPayload: unknown,
+): MobilePendingListening | null {
+	if (!rawPayload || typeof rawPayload !== "object" || Array.isArray(rawPayload)) return null;
+	const p = rawPayload as RawListeningPayload;
+	const mode = asListeningMode(p.mode);
+	if (!mode || typeof p.audioPath !== "string" || !p.audioPath.trim() || typeof p.trackTitle !== "string") return null;
+	if (typeof p.startSec !== "number" || typeof p.endSec !== "number" || !Number.isFinite(p.startSec) || !Number.isFinite(p.endSec) || p.endSec <= p.startSec) {
+		return null;
+	}
+	const out: MobilePendingListening = {
+		kind,
+		id,
+		occurrence,
+		prompt,
+		mode,
+		trackTitle: p.trackTitle,
+		audioPath: p.audioPath,
+		startSec: p.startSec,
+		endSec: p.endSec,
+	};
+	if (mode === "gap-fill" && typeof p.gapTemplate === "string" && Array.isArray(p.expectedBlanks)) {
+		const blanks = p.expectedBlanks.filter((b): b is string => typeof b === "string");
+		out.gapTemplate = p.gapTemplate;
+		out.blankCount = blanks.length;
+		out.blankLengths = blanks.map((b) => Math.max(7, Math.min(24, b.length + 3)));
+		out.blankHints = blanks.map((b) => makeMobileListeningHint(b));
+	}
+	if (mode === "dictation" && typeof p.transcript === "string" && p.transcript.trim()) {
+		out.hintText = makeMobileListeningHint(p.transcript);
+	}
+	if (mode === "comprehension" && Array.isArray(p.choices) && p.choices.length > 0) {
+		out.choices = p.choices.filter((c): c is string => typeof c === "string");
+	}
+	if (Array.isArray(p.focusPoints)) {
+		const points = p.focusPoints.filter((f): f is string => typeof f === "string" && f.trim().length > 0).slice(0, 3);
+		if (points.length > 0) out.focusPoints = points;
+	}
+	return out;
+}
+
+function toListeningResultView(
+	rawPayload: unknown,
+	rawAnswer: unknown,
+	outcome: { result: unknown } | { error: string } | undefined,
+): MobileListeningResultView | undefined {
+	if (!rawPayload || typeof rawPayload !== "object" || Array.isArray(rawPayload)) return undefined;
+	const p = rawPayload as RawListeningPayload;
+	const mode = asListeningMode(p.mode);
+	if (!mode || typeof p.audioPath !== "string" || typeof p.trackTitle !== "string" || typeof p.transcript !== "string") return undefined;
+	if (typeof p.startSec !== "number" || typeof p.endSec !== "number") return undefined;
+	const cues = Array.isArray(p.cues)
+		? p.cues
+			.filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object" && !Array.isArray(c)))
+			.filter((c) => typeof c.startSec === "number" && typeof c.endSec === "number" && typeof c.text === "string")
+			.map((c) => ({
+				startSec: c.startSec as number,
+				endSec: c.endSec as number,
+				text: c.text as string,
+				...(typeof c.speaker === "string" && c.speaker.trim() ? { speaker: c.speaker.trim() } : {}),
+			}))
+		: undefined;
+	const gradeObj = outcome && "result" in outcome && outcome.result && typeof outcome.result === "object" && !Array.isArray(outcome.result)
+		? (outcome.result as Record<string, unknown>)
+		: null;
+	const gradeError = outcome && "error" in outcome && typeof outcome.error === "string" ? outcome.error : undefined;
+	const ansObj = rawAnswer && typeof rawAnswer === "object" && !Array.isArray(rawAnswer)
+		? (rawAnswer as { text?: unknown; blanks?: unknown[] })
+		: {};
+	const submittedText = typeof gradeObj?.submittedText === "string"
+		? gradeObj.submittedText
+		: typeof ansObj.text === "string"
+			? ansObj.text
+			: undefined;
+	return {
+		trackTitle: p.trackTitle,
+		audioPath: p.audioPath,
+		startSec: p.startSec,
+		endSec: p.endSec,
+		mode,
+		transcript: p.transcript,
+		...(cues && cues.length > 0 ? { cues } : {}),
+		...(typeof p.gapTemplate === "string" ? { gapTemplate: p.gapTemplate } : {}),
+		...(typeof p.evidenceStartSec === "number" ? { evidenceStartSec: p.evidenceStartSec } : {}),
+		...(typeof p.evidenceEndSec === "number" ? { evidenceEndSec: p.evidenceEndSec } : {}),
+		...(gradeObj ? { grade: gradeObj } : {}),
+		...(gradeError ? { gradeError } : {}),
+		...(submittedText ? { submittedText } : {}),
+	};
+}
+
 function buildSessionDetail(
 	chatId: string,
 	opts: MobileCompanionOptions,
@@ -1007,6 +1236,25 @@ function buildSessionDetail(
 	const chatsDir = opts.chatsDir ?? PATHS.chats;
 	const record = readChatRecord(chatsDir, chatId);
 	const failedOutputs = failedOutputCallIds(record.messages);
+
+	const listeningQuestionsById = new Map<string, PluginQuestionSnapshot>();
+	const listeningProblemsById = new Map<string, PluginProblemSnapshot>();
+	for (const msg of record.messages) {
+		if (!msg) continue;
+		if (msg.role === "assistant" && Array.isArray(msg.content)) {
+			for (let ci = 0; ci < msg.content.length; ci++) {
+				const ann = readPluginQuestionMessageAnnotation(msg, ci);
+				if (ann.status === "posed" && ann.snapshot.pluginId === "listening" && ann.snapshot.typeId === "listening") {
+					listeningQuestionsById.set(ann.snapshot.questionId, ann.snapshot);
+				}
+			}
+		} else if (msg.role === "toolResult" && !msg.isError && msg.details && typeof msg.details === "object" && !Array.isArray(msg.details)) {
+			const snap = readPluginProblemSnapshot((msg.details as { pluginProblem?: unknown }).pluginProblem);
+			if (snap && snap.pluginId === "listening" && snap.typeId === "listening") {
+				listeningProblemsById.set(snap.problemId, snap);
+			}
+		}
+	}
 
 	const items: MobileCompanionMessageItem[] = [];
 	for (const msg of record.messages) {
@@ -1020,14 +1268,28 @@ function buildSessionDetail(
 				items.push({ id: msg.id, role: "user", text, timestamp: msg.timestamp });
 			}
 		} else if (msg.role === "toolResult") {
+			const pluginAnswer = readPluginQuestionAnswer(msg.details);
+			const listeningSnap = pluginAnswer && pluginAnswer.pluginId === "listening" && pluginAnswer.typeId === "listening"
+				? listeningQuestionsById.get(pluginAnswer.questionId)
+				: undefined;
+			const listening = listeningSnap && pluginAnswer
+				? toListeningResultView(listeningSnap.input.payload, pluginAnswer.answer, pluginAnswer.grading)
+				: undefined;
 			const text = extractQuestionToolResultUserText(msg);
-			if (text) {
-				items.push({ id: msg.id, role: "user", text, timestamp: msg.timestamp });
+			if (text || listening) {
+				items.push({ id: msg.id, role: "user", text: text ?? "", timestamp: msg.timestamp, ...(listening ? { listening } : {}) });
 			}
 		} else if (msg.role === "custom") {
+			const probSub = msg.customType === "plugin-problem-submission" ? readPluginProblemSubmission(msg.details) : null;
+			const probSnap = probSub && probSub.pluginId === "listening" && probSub.typeId === "listening"
+				? listeningProblemsById.get(probSub.problemId)
+				: undefined;
+			const listening = probSnap && probSub
+				? toListeningResultView(probSnap.input.payload, probSub.submission, probSub.processing)
+				: undefined;
 			const text = extractCustomUserText(msg);
-			if (text) {
-				items.push({ id: msg.id, role: "user", text, timestamp: msg.timestamp });
+			if (text || listening) {
+				items.push({ id: msg.id, role: "user", text: text ?? "", timestamp: msg.timestamp, ...(listening ? { listening } : {}) });
 			}
 		} else if (msg.role === "assistant") {
 			const parts = [...userFacingTextOf(msg.content, failedOutputs)];
@@ -1046,23 +1308,45 @@ function buildSessionDetail(
 
 	let pendingQuestionPrompt: string | null = null;
 	let pendingQuestion: MobilePendingQuestion | null = null;
-	const dangling = danglingQuestionOf(record.messages);
-	const activeProb = activeProblemOf(record.messages);
+	let pendingListening: MobilePendingListening | null = null;
 
-	if (dangling) {
+	const pendingPluginQ = pendingPluginQuestionOf(record.messages);
+	const activeProb = activeProblemOf(record.messages);
+	const activeProbOcc = activeProblemOccurrenceOf(record.messages);
+	const dangling = danglingQuestionOf(record.messages);
+
+	if (pendingPluginQ && pendingPluginQ.pluginId === "listening" && pendingPluginQ.typeId === "listening") {
+		pendingListening = toPendingListening(
+			"question",
+			pendingPluginQ.questionId,
+			pendingPluginQ.occurrence,
+			pendingPluginQ.input.question,
+			pendingPluginQ.input.payload,
+		);
+	} else if (activeProb?.pluginProblem && activeProbOcc && activeProb.pluginProblem.pluginId === "listening" && activeProb.pluginProblem.typeId === "listening") {
+		pendingListening = toPendingListening(
+			"problem",
+			activeProb.pluginProblem.problemId,
+			activeProbOcc,
+			activeProb.pluginProblem.input.statement,
+			activeProb.pluginProblem.input.payload,
+		);
+	} else if (dangling) {
 		pendingQuestion = parsePendingQuestion(dangling)?.pending ?? null;
 	}
 
-	const targetCallId = dangling?.toolCallId ?? activeProb?.toolCallId;
-	if (targetCallId) {
-		for (let i = record.messages.length - 1; i >= 0; i--) {
-			const msg = record.messages[i];
-			if (!msg || msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
-			const block = msg.content.find((c) => c && typeof c === "object" && (c as { id?: unknown }).id === targetCallId);
-			const extracted = extractPromptFromToolBlock(block);
-			if (extracted) {
-				pendingQuestionPrompt = extracted;
-				break;
+	if (!pendingListening) {
+		const targetCallId = dangling?.toolCallId ?? activeProb?.toolCallId;
+		if (targetCallId) {
+			for (let i = record.messages.length - 1; i >= 0; i--) {
+				const msg = record.messages[i];
+				if (!msg || msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
+				const block = msg.content.find((c) => c && typeof c === "object" && (c as { id?: unknown }).id === targetCallId);
+				const extracted = extractPromptFromToolBlock(block);
+				if (extracted) {
+					pendingQuestionPrompt = extracted;
+					break;
+				}
 			}
 		}
 	}
@@ -1079,6 +1363,7 @@ function buildSessionDetail(
 		busy,
 		pendingQuestionPrompt,
 		pendingQuestion,
+		pendingListening,
 		messageCount: items.length,
 		messages: items.slice(-60),
 	};
@@ -1132,6 +1417,7 @@ export async function appendMobileCompanionSessionNoteOrReply(
 		attachmentPaths?: string[];
 		selectedValues?: string[];
 		dontKnow?: boolean;
+		listeningSubmission?: MobileListeningSubmissionInput;
 	},
 	opts: MobileCompanionOptions = {},
 ): Promise<{
@@ -1160,7 +1446,8 @@ export async function appendMobileCompanionSessionNoteOrReply(
 	const quotedAttachments = sanitizeMobileAttachmentPaths(input.attachmentPaths, opts.attachmentsDir);
 	const reply = [replyRaw, ...quotedAttachments].filter(Boolean).join("\n");
 	const hasSelection = Array.isArray(input.selectedValues) && input.selectedValues.length > 0;
-	const hasAnswerAction = Boolean(reply || hasSelection || input.dontKnow);
+	const hasListeningSubmission = Boolean(input.listeningSubmission);
+	const hasAnswerAction = Boolean(reply || hasSelection || input.dontKnow || hasListeningSubmission);
 
 	if (modifiedRecord) {
 		writeFileAtomicSync(resolveChatJsonPath(chatsDir, chatId), JSON.stringify(record, null, "\t"), {
@@ -1176,12 +1463,32 @@ export async function appendMobileCompanionSessionNoteOrReply(
 					import("./chat-handler.ts"),
 					import("./turn-liveness.ts"),
 				]);
+				if (hasListeningSubmission && isTurnRunning(chatId)) {
+					throw new MobileCompanionError("Tutor is currently busy. Wait a moment and try again.", 409);
+				}
 				if (!isTurnRunning(chatId)) {
 					const activeProb = activeProblemOf(record.messages);
 					const dangling = danglingQuestionOf(record.messages);
 					let turnInput: Parameters<typeof handleChatInput>[1] | null = null;
 
-					if (activeProb) {
+					if (input.listeningSubmission) {
+						const sub = input.listeningSubmission;
+						if (sub.kind === "problem") {
+							turnInput = {
+								type: "plugin-problem-submission",
+								problemId: sub.id,
+								occurrence: sub.occurrence,
+								submission: sub.answer as never,
+							};
+						} else {
+							turnInput = {
+								type: "plugin-question-answer",
+								questionId: sub.id,
+								occurrence: sub.occurrence,
+								answer: sub.answer as never,
+							};
+						}
+					} else if (activeProb) {
 						if (reply) {
 							turnInput = { type: "thinking", problemCallId: activeProb.toolCallId, text: reply };
 						}
@@ -1207,15 +1514,26 @@ export async function appendMobileCompanionSessionNoteOrReply(
 							void res.arrayBuffer().catch(() => {});
 							// Give the streaming turn a brief beat so initial state & turn liveness settle.
 							await new Promise((resolve) => setTimeout(resolve, 120));
+						} else if (hasListeningSubmission) {
+							let errMsg = `Could not submit listening answer (HTTP ${res.status}).`;
+							try {
+								const data = await res.json() as { error?: unknown };
+								if (typeof data?.error === "string" && data.error.trim()) errMsg = data.error.trim();
+							} catch { /* keep generic */ }
+							throw new MobileCompanionError(errMsg, res.status >= 400 && res.status < 600 ? res.status : 400);
 						}
 					}
 				}
-			} catch {
+			} catch (err) {
+				if (err instanceof MobileCompanionError) throw err;
+				if (hasListeningSubmission) {
+					throw new MobileCompanionError(err instanceof Error ? err.message : "Failed to submit listening answer", 400);
+				}
 				// Fall back to persisting the learner's text directly on disk.
 			}
 		}
 
-		if (!triggeredAiTurn && reply) {
+		if (!triggeredAiTurn && reply && !hasListeningSubmission) {
 			const fresh = readChatRecord(chatsDir, chatId);
 			fresh.messages.push(newUserMessage(reply));
 			fresh.updatedAt = new Date().toISOString();

@@ -206,7 +206,7 @@
   background: var(--background, #ffffff);
   color: var(--foreground, #221f1a);
   font-family: inherit;
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.5;
   resize: vertical;
 }
@@ -236,7 +236,7 @@
   background: var(--accent, #f2eee6);
   color: var(--foreground, #221f1a);
   font-family: inherit;
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.4;
 }
 
@@ -595,4 +595,16 @@
   border: 1px solid var(--border, #d6d0c4);
   border-radius: 0.45rem;
   font-size: 13px;
+}
+
+@media (max-width: 640px) {
+  .lh-listening-btn,
+  .lh-listening-speed {
+    min-height: 40px;
+    padding: 0.4rem 0.7rem;
+    font-size: 13px;
+  }
+  .lh-listening-choice {
+    min-height: 44px;
+  }
 }
