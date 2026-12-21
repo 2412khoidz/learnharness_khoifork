@@ -520,4 +520,128 @@ describe("PhoneUploadButton QR modal and docks", () => {
 			await new Promise((r) => setTimeout(r, 30));
 		});
 	});
+
+	it("offers quick no-password /p/<token> QR and opt-in Quick HTTPS fallback while Named Tunnel is active", async () => {
+		const postBodies: Array<Record<string, unknown>> = [];
+		let quickStarted = false;
+		let tokenSeq = 1;
+		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url === "/api/attachments/phone" && init?.method === "POST") {
+				const parsed = init.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+				postBodies.push(parsed);
+				if (parsed.forceNew) tokenSeq += 1;
+				if (parsed.forceQuickTunnel) {
+					quickStarted = true;
+					return new Response(JSON.stringify({
+						sessionId: "sess-named",
+						token: `tok-named-${tokenSeq}`,
+						port: 49999,
+						defaultAddress: "192.168.1.42",
+						addresses: [{ address: "192.168.1.42", interfaceName: "Wi-Fi", recommended: true }],
+						expiresAt: Date.now() + 60_000,
+						tunnelStatus: "ready",
+						tunnelUrl: "https://study.khoivahaanh.dev",
+						namedTunnelUrl: "https://study.khoivahaanh.dev",
+						namedTunnelStatus: "ready",
+						passwordLoginActive: true,
+						quickTunnelStatus: "starting",
+						quickTunnelUrl: null,
+						quickTunnelError: null,
+					}), { status: 200 });
+				}
+				return new Response(JSON.stringify({
+					sessionId: "sess-named",
+					token: `tok-named-${tokenSeq}`,
+					port: 49999,
+					defaultAddress: "192.168.1.42",
+					addresses: [{ address: "192.168.1.42", interfaceName: "Wi-Fi", recommended: true }],
+					expiresAt: Date.now() + 60_000,
+					tunnelStatus: "ready",
+					tunnelUrl: "https://study.khoivahaanh.dev",
+					namedTunnelUrl: "https://study.khoivahaanh.dev",
+					namedTunnelStatus: "ready",
+					passwordLoginActive: true,
+				}), { status: 200 });
+			}
+			if (url.startsWith("/api/attachments/phone?sessionId=sess-named") && (!init?.method || init.method === "GET")) {
+				return new Response(JSON.stringify({
+					active: true,
+					expiresAt: Date.now() + 60_000,
+					uploads: [],
+					nextIndex: 0,
+					tunnelStatus: "ready",
+					tunnelUrl: "https://study.khoivahaanh.dev",
+					namedTunnelUrl: "https://study.khoivahaanh.dev",
+					namedTunnelStatus: "ready",
+					passwordLoginActive: true,
+					...(quickStarted
+						? {
+							quickTunnelStatus: "ready",
+							quickTunnelUrl: "https://backup-quick.trycloudflare.com",
+							quickTunnelError: null,
+						}
+						: {}),
+				}), { status: 200 });
+			}
+			return new Response("{}", { status: 404 });
+		}) as typeof fetch;
+
+		const { dom, host } = await mount(<InputHarness />);
+		await act(async () => {
+			host.querySelector<HTMLButtonElement>('[data-testid="phone-upload"]')!.click();
+			await new Promise((r) => setTimeout(r, 30));
+		});
+
+		const dialog = dom.document.body.querySelector('[data-testid="phone-upload-dialog"]')!;
+		assert.ok(dialog.querySelector('[data-testid="phone-mode-named"]'));
+		assert.ok(dialog.querySelector('[data-testid="phone-mode-tunnel"]'));
+		assert.ok(dialog.querySelector('[data-testid="phone-mode-lan"]'));
+		assert.match(dialog.textContent ?? "", /https:\/\/study\.khoivahaanh\.dev\/mobile/);
+		assert.equal(postBodies.some((b) => b.forceQuickTunnel === true), false, "must NOT auto-spawn Quick HTTPS when Named Tunnel is active");
+
+		// Toggle to no-password /p/<token> QR directly on Named Tunnel
+		const toggleQuickToken = dialog.querySelector<HTMLButtonElement>('[data-testid="phone-toggle-quick-token"]')!;
+		assert.ok(toggleQuickToken);
+		await act(async () => { toggleQuickToken.click(); });
+		assert.match(dialog.textContent ?? "", /https:\/\/study\.khoivahaanh\.dev\/p\/tok-named-1/);
+		assert.match(dialog.textContent ?? "", /Dùng link \/mobile/);
+
+		// Toggle back to /mobile
+		await act(async () => { toggleQuickToken.click(); });
+		assert.match(dialog.textContent ?? "", /https:\/\/study\.khoivahaanh\.dev\/mobile/);
+
+		// Clicking New code rotates token and switches straight to fresh /p/<token> QR
+		const newCodeBtn = Array.from(dialog.querySelectorAll("button")).find((b) => b.textContent?.includes("New code"))!;
+		await act(async () => {
+			newCodeBtn.click();
+			await new Promise((r) => setTimeout(r, 30));
+		});
+		assert.match(dialog.textContent ?? "", /https:\/\/study\.khoivahaanh\.dev\/p\/tok-named-2/);
+
+		// Click Quick HTTPS fallback tab -> triggers forceQuickTunnel: true and transitions starting -> ready
+		await act(async () => {
+			dialog.querySelector<HTMLButtonElement>('[data-testid="phone-mode-tunnel"]')!.click();
+			await new Promise((r) => setTimeout(r, 30));
+		});
+		assert.equal(postBodies.some((b) => b.forceQuickTunnel === true), true);
+		assert.ok(dialog.querySelector('[data-testid="phone-tunnel-starting"]'));
+
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 900));
+		});
+		assert.match(dialog.textContent ?? "", /https:\/\/backup-quick\.trycloudflare\.com\/p\/tok-named-2/);
+
+		// Named Tunnel tab remains intact and instant
+		await act(async () => {
+			dialog.querySelector<HTMLButtonElement>('[data-testid="phone-mode-named"]')!.click();
+		});
+		assert.match(dialog.textContent ?? "", /https:\/\/study\.khoivahaanh\.dev\/p\/tok-named-2/);
+
+		const doneBtn = Array.from(dialog.querySelectorAll("button")).find((b) => b.textContent?.includes("Done"))!;
+		await act(async () => {
+			doneBtn.click();
+			await new Promise((r) => setTimeout(r, 30));
+		});
+	});
 });

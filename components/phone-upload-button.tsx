@@ -299,9 +299,14 @@ function PhoneUploadDialogBody({
 	const [tunnelStatus, setTunnelStatus] = useState<PhoneTunnelStatus>("off");
 	const [tunnelUrl, setTunnelUrl] = useState<string | null>(null);
 	const [tunnelError, setTunnelError] = useState<string | null>(null);
+	const [quickTunnelStatus, setQuickTunnelStatus] = useState<PhoneTunnelStatus>("off");
+	const [quickTunnelUrl, setQuickTunnelUrl] = useState<string | null>(null);
+	const [quickTunnelError, setQuickTunnelError] = useState<string | null>(null);
 	const [namedTunnelUrl, setNamedTunnelUrl] = useState<string | null>(null);
 	const [namedTunnelStatus, setNamedTunnelStatus] = useState<string | null>(null);
 	const [passwordLoginActive, setPasswordLoginActive] = useState(false);
+	const [useQuickTokenLink, setUseQuickTokenLink] = useState(false);
+	const [quickFallbackBusy, setQuickFallbackBusy] = useState(false);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState("");
 	const [received, setReceived] = useState<PhoneUploadEntry[]>([]);
@@ -340,6 +345,9 @@ function PhoneUploadDialogBody({
 		setTunnelStatus("off");
 		setTunnelUrl(null);
 		setTunnelError(null);
+		setQuickTunnelStatus("off");
+		setQuickTunnelUrl(null);
+		setQuickTunnelError(null);
 		setNamedTunnelUrl(null);
 		setNamedTunnelStatus(null);
 		setPasswordLoginActive(false);
@@ -394,11 +402,15 @@ function PhoneUploadDialogBody({
 			setTunnelStatus(info.tunnelStatus ?? "off");
 			setTunnelUrl(info.tunnelUrl ?? null);
 			setTunnelError(info.tunnelError ?? null);
+			setQuickTunnelStatus(info.quickTunnelStatus ?? "off");
+			setQuickTunnelUrl(info.quickTunnelUrl ?? null);
+			setQuickTunnelError(info.quickTunnelError ?? null);
 			setNamedTunnelUrl(info.namedTunnelUrl ?? null);
 			setNamedTunnelStatus(info.namedTunnelStatus ?? null);
 			setPasswordLoginActive(Boolean(info.passwordLoginActive));
 			if (info.namedTunnelUrl) {
 				setConnectionMode("named");
+				setUseQuickTokenLink(forceNew && Boolean(info.passwordLoginActive));
 			} else if (info.tunnelStatus === "error" && nextLan) {
 				setConnectionMode("lan");
 			}
@@ -463,6 +475,9 @@ function PhoneUploadDialogBody({
 				if (data.tunnelStatus !== undefined) setTunnelStatus(data.tunnelStatus);
 				if (data.tunnelUrl !== undefined) setTunnelUrl(data.tunnelUrl);
 				if (data.tunnelError !== undefined) setTunnelError(data.tunnelError);
+				if (data.quickTunnelStatus !== undefined) setQuickTunnelStatus(data.quickTunnelStatus);
+				if (data.quickTunnelUrl !== undefined) setQuickTunnelUrl(data.quickTunnelUrl);
+				if (data.quickTunnelError !== undefined) setQuickTunnelError(data.quickTunnelError);
 				if (data.namedTunnelUrl !== undefined) setNamedTunnelUrl(data.namedTunnelUrl);
 				if (data.namedTunnelStatus !== undefined) setNamedTunnelStatus(data.namedTunnelStatus);
 				if (data.passwordLoginActive !== undefined) setPasswordLoginActive(Boolean(data.passwordLoginActive));
@@ -493,35 +508,69 @@ function PhoneUploadDialogBody({
 	}, [session, editorRef]);
 
 	const hasNamed = Boolean(namedTunnelUrl);
+	const effectiveQuickStatus: PhoneTunnelStatus = hasNamed
+		? (quickFallbackBusy && quickTunnelStatus === "off" ? "starting" : quickTunnelStatus)
+		: tunnelStatus;
+	const effectiveQuickUrl = hasNamed ? quickTunnelUrl : tunnelUrl;
+	const effectiveQuickError = hasNamed ? quickTunnelError : tunnelError;
 	const tunnelSupported = tunnelStatus !== "off" || hasNamed;
-	const hasReadyTunnel = tunnelStatus === "ready" && Boolean(tunnelUrl);
+	const hasReadyTunnel = effectiveQuickStatus === "ready" && Boolean(effectiveQuickUrl);
 	const hasLan = Boolean(session && selectedAddress);
 	const effectiveMode: "named" | "tunnel" | "lan" =
 		connectionMode === "named" && hasNamed
 			? "named"
 			: tunnelSupported
 				? hasLan
-					? (connectionMode === "lan" ? "lan" : hasNamed && !hasReadyTunnel ? "named" : "tunnel")
-					: hasNamed
+					? (connectionMode === "lan" ? "lan" : connectionMode === "tunnel" ? "tunnel" : hasNamed ? "named" : "tunnel")
+					: hasNamed && connectionMode !== "tunnel"
 						? "named"
 						: "tunnel"
 				: "lan";
 	const useNamed = effectiveMode === "named";
 	const useTunnel = effectiveMode === "tunnel";
 
+	const requestQuickFallback = useCallback(async (refresh = false) => {
+		setConnectionMode("tunnel");
+		setQuickFallbackBusy(true);
+		setQuickTunnelStatus("starting");
+		setQuickTunnelError(null);
+		try {
+			const res = await fetch("/api/attachments/phone", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(refresh ? { forceQuickTunnel: true, refreshTunnel: true } : { forceQuickTunnel: true }),
+			});
+			const payload = await res.json().catch(() => ({})) as Partial<PhoneUploadSessionInfo> & { error?: string };
+			if (!res.ok) {
+				throw new Error(payload.error || "Could not start Quick HTTPS link.");
+			}
+			if (payload.quickTunnelStatus !== undefined) setQuickTunnelStatus(payload.quickTunnelStatus);
+			if (payload.quickTunnelUrl !== undefined) setQuickTunnelUrl(payload.quickTunnelUrl);
+			if (payload.quickTunnelError !== undefined) setQuickTunnelError(payload.quickTunnelError);
+			if (payload.tunnelStatus !== undefined && !namedTunnelUrl) setTunnelStatus(payload.tunnelStatus);
+			if (payload.tunnelUrl !== undefined && !namedTunnelUrl) setTunnelUrl(payload.tunnelUrl);
+			if (payload.tunnelError !== undefined && !namedTunnelUrl) setTunnelError(payload.tunnelError);
+		} catch (err) {
+			setQuickTunnelStatus("error");
+			setQuickTunnelError(err instanceof Error ? err.message : "Could not start Quick HTTPS link.");
+		} finally {
+			setQuickFallbackBusy(false);
+		}
+	}, [namedTunnelUrl]);
+
 	const activeUrl = useMemo(() => {
 		if (!session) return "";
 		if (useNamed && namedTunnelUrl) {
-			return passwordLoginActive
+			return passwordLoginActive && !useQuickTokenLink
 				? `${namedTunnelUrl.replace(/\/+$/, "")}/mobile`
 				: buildPhoneTunnelUploadUrl(namedTunnelUrl, session.token);
 		}
 		if (useTunnel) {
-			return hasReadyTunnel && tunnelUrl ? buildPhoneTunnelUploadUrl(tunnelUrl, session.token) : "";
+			return hasReadyTunnel && effectiveQuickUrl ? buildPhoneTunnelUploadUrl(effectiveQuickUrl, session.token) : "";
 		}
 		if (!selectedAddress) return "";
 		return buildPhoneUploadUrl(selectedAddress, session.port, session.token);
-	}, [session, useNamed, namedTunnelUrl, passwordLoginActive, useTunnel, hasReadyTunnel, tunnelUrl, selectedAddress]);
+	}, [session, useNamed, namedTunnelUrl, passwordLoginActive, useQuickTokenLink, useTunnel, hasReadyTunnel, effectiveQuickUrl, selectedAddress]);
 
 	const qr = useMemo(() => {
 		if (!activeUrl) return null;
@@ -613,17 +662,22 @@ function PhoneUploadDialogBody({
 									Named Tunnel
 								</button>
 							)}
-							{tunnelSupported && !hasNamed && (
+							{tunnelSupported && (
 								<button
 									type="button"
 									data-testid="phone-mode-tunnel"
 									aria-pressed={useTunnel}
-									onClick={() => setConnectionMode("tunnel")}
-									className={`flex-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
+									onClick={() => {
+										setConnectionMode("tunnel");
+										if (hasNamed && quickTunnelStatus === "off" && !quickFallbackBusy) {
+											void requestQuickFallback(false);
+										}
+									}}
+									className={`flex-1 rounded-md px-2 py-1 font-medium transition-colors ${
 										useTunnel ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
 									}`}
 								>
-									Any network (HTTPS)
+									{hasNamed ? "Quick HTTPS" : "Any network (HTTPS)"}
 								</button>
 							)}
 							{hasLan && (
@@ -632,44 +686,68 @@ function PhoneUploadDialogBody({
 									data-testid="phone-mode-lan"
 									aria-pressed={!useTunnel && !useNamed}
 									onClick={() => setConnectionMode("lan")}
-									className={`flex-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
+									className={`flex-1 rounded-md px-2 py-1 font-medium transition-colors ${
 										!useTunnel && !useNamed ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
 									}`}
 								>
-									Same Wi-Fi (LAN)
+									{hasNamed ? "Same Wi-Fi" : "Same Wi-Fi (LAN)"}
 								</button>
 							)}
 						</div>
 					)}
 
 					{useNamed && namedTunnelUrl && (
-						<div className="flex w-full items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+						<div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
 							<span>
-								{namedTunnelStatus === "ready"
-									? (passwordLoginActive ? "Named Tunnel · Đăng nhập 1 lần (link cố định)" : "Named Tunnel · Đã kết nối")
-									: "Named Tunnel đang nối trong nền — dùng ngay link cố định bên dưới"}
+								{namedTunnelStatus !== "ready"
+									? "Named Tunnel đang nối trong nền — dùng ngay link bên dưới"
+									: passwordLoginActive
+										? (useQuickTokenLink ? "QR nhanh · không cần mật khẩu" : "Named Tunnel · Đăng nhập 1 lần")
+										: "Named Tunnel · Đã kết nối"}
 							</span>
+							{passwordLoginActive && (
+								<button
+									type="button"
+									data-testid="phone-toggle-quick-token"
+									onClick={() => setUseQuickTokenLink((v) => !v)}
+									className="shrink-0 font-medium underline hover:opacity-80"
+								>
+									{useQuickTokenLink ? "Dùng link /mobile" : "QR nhanh (không MK)"}
+								</button>
+							)}
 						</div>
 					)}
 
 					{useTunnel && !hasReadyTunnel ? (
-						tunnelStatus === "starting" ? (
+						effectiveQuickStatus === "starting" ? (
 							<div
 								data-testid="phone-tunnel-starting"
 								className="flex h-52 w-full flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border px-4 text-center text-sm text-muted-foreground"
 							>
 								<span>Opening cross-network link (4G / any Wi-Fi)…</span>
-								{hasLan && (
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										data-testid="phone-switch-lan-now"
-										onClick={() => setConnectionMode("lan")}
-									>
-										Use Same Wi-Fi (LAN) now
-									</Button>
-								)}
+								<div className="flex flex-wrap items-center justify-center gap-2">
+									{hasNamed && (
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											onClick={() => setConnectionMode("named")}
+										>
+											Use Named Tunnel
+										</Button>
+									)}
+									{hasLan && (
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											data-testid="phone-switch-lan-now"
+											onClick={() => setConnectionMode("lan")}
+										>
+											Use Same Wi-Fi (LAN) now
+										</Button>
+									)}
+								</div>
 							</div>
 						) : (
 							<div
@@ -678,10 +756,10 @@ function PhoneUploadDialogBody({
 							>
 								<p>
 									{hasLan
-										? `Cross-network link unavailable${tunnelError ? ` (${tunnelError})` : ""}. Retry or switch to Same Wi-Fi (LAN).`
-										: `No LAN Wi-Fi or Ethernet IPv4 address was detected on this computer${tunnelError ? ` (${tunnelError})` : ""}. Connect both devices to the same network, then click Refresh QR.`}
+										? `Cross-network link unavailable${effectiveQuickError ? ` (${effectiveQuickError})` : ""}. Retry or switch to Same Wi-Fi (LAN).`
+										: `No LAN Wi-Fi or Ethernet IPv4 address was detected on this computer${effectiveQuickError ? ` (${effectiveQuickError})` : ""}. Connect both devices to the same network, then click Refresh QR.`}
 								</p>
-								{tunnelError && /429|tunnelstore/i.test(tunnelError) && (
+								{effectiveQuickError && /429|tunnelstore/i.test(effectiveQuickError) && !hasNamed && (
 									<p className="text-xs text-muted-foreground">
 										Tip: Enable <strong>Share → Named Tunnel</strong> to bypass free quick-tunnel rate limits permanently.
 									</p>
@@ -692,15 +770,24 @@ function PhoneUploadDialogBody({
 										variant="outline"
 										size="sm"
 										onClick={() => {
-											refreshTunnelRef.current = true;
-											setReloadNonce((n) => n + 1);
+											if (hasNamed) {
+												void requestQuickFallback(true);
+											} else {
+												refreshTunnelRef.current = true;
+												setReloadNonce((n) => n + 1);
+											}
 										}}
 									>
 										<RefreshCwIcon className="size-3.5" aria-hidden />
-										{hasLan ? "Retry HTTPS link" : "Refresh QR"}
+										{hasLan || hasNamed ? "Retry HTTPS link" : "Refresh QR"}
 									</Button>
+									{hasNamed && (
+										<Button type="button" size="sm" onClick={() => setConnectionMode("named")}>
+											Use Named Tunnel
+										</Button>
+									)}
 									{hasLan && (
-										<Button type="button" size="sm" onClick={() => setConnectionMode("lan")}>
+										<Button type="button" variant={hasNamed ? "outline" : "default"} size="sm" onClick={() => setConnectionMode("lan")}>
 											Use Same Wi-Fi (LAN)
 										</Button>
 									)}

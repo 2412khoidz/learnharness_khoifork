@@ -33,6 +33,9 @@ export interface PhoneUploadSessionInfo {
 	tunnelStatus?: PhoneTunnelStatus;
 	tunnelUrl?: string | null;
 	tunnelError?: string | null;
+	quickTunnelStatus?: PhoneTunnelStatus;
+	quickTunnelUrl?: string | null;
+	quickTunnelError?: string | null;
 	namedTunnelUrl?: string | null;
 	namedTunnelStatus?: "idle" | "starting" | "reconnecting" | "ready" | "error";
 	passwordLoginActive?: boolean;
@@ -46,6 +49,9 @@ export interface PhoneUploadPollResponse {
 	tunnelStatus?: PhoneTunnelStatus;
 	tunnelUrl?: string | null;
 	tunnelError?: string | null;
+	quickTunnelStatus?: PhoneTunnelStatus;
+	quickTunnelUrl?: string | null;
+	quickTunnelError?: string | null;
 	namedTunnelUrl?: string | null;
 	namedTunnelStatus?: "idle" | "starting" | "reconnecting" | "ready" | "error";
 	passwordLoginActive?: boolean;

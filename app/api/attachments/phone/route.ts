@@ -50,16 +50,19 @@ export async function POST(request?: Request): Promise<Response> {
 	let warm = false;
 	let refreshTunnel = false;
 	let forceNew = false;
+	let forceQuickTunnel = false;
 	if (request) {
 		try {
 			const body = (await request.json()) as {
 				warm?: unknown;
 				refreshTunnel?: unknown;
 				forceNew?: unknown;
+				forceQuickTunnel?: unknown;
 			} | null;
 			warm = body?.warm === true;
 			refreshTunnel = body?.refreshTunnel === true;
 			forceNew = body?.forceNew === true;
+			forceQuickTunnel = body?.forceQuickTunnel === true;
 		} catch {
 			// Empty or non-JSON POST body starts/reuses a standard phone companion session.
 		}
@@ -76,11 +79,14 @@ export async function POST(request?: Request): Promise<Response> {
 			}
 			return NextResponse.json({ ok: true });
 		}
-		await ensureNamedTunnelStartedIfConfigured(request);
+		if (!forceQuickTunnel) {
+			await ensureNamedTunnelStartedIfConfigured(request);
+		}
 		const session = await createPhoneUploadSession({
 			enableTunnel: process.env.NODE_ENV !== "test",
 			refreshTunnel,
-			reuseExisting: !forceNew && !refreshTunnel,
+			forceQuickTunnel,
+			reuseExisting: !forceNew && (!refreshTunnel || forceQuickTunnel),
 		});
 		return NextResponse.json(session);
 	} catch {

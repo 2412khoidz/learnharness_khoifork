@@ -718,7 +718,7 @@ describe("phone upload cross-network tunnel support", () => {
 	});
 
 	it("reuses active Named Tunnel provider without spawning Quick Tunnel or hitting 429", async () => {
-		registerNamedTunnelProvider(() => ({ url: "https://study.example.com" }));
+		registerNamedTunnelProvider(() => ({ url: "https://study.example.com", status: "ready", passwordLoginActive: true }));
 		try {
 			const session = await createPhoneUploadSession({
 				host: "127.0.0.1",
@@ -726,10 +726,54 @@ describe("phone upload cross-network tunnel support", () => {
 			});
 			assert.equal(session.tunnelStatus, "ready");
 			assert.equal(session.tunnelUrl, "https://study.example.com");
+			assert.equal(session.namedTunnelUrl, "https://study.example.com");
+			assert.equal(session.passwordLoginActive, true);
+			assert.equal(session.quickTunnelStatus, undefined);
+
+			// Opt-in Quick HTTPS fallback starts standby tunnel while keeping sessionId/token & Named Tunnel intact.
+			await stopPhoneUploadTunnel();
+			let fallbackSpawns = 0;
+			const fallbackSpawner: PhoneTunnelSpawner = (_port, cb) => {
+				fallbackSpawns++;
+				cb.onReady(`https://backup-${fallbackSpawns}.trycloudflare.com`);
+				return { close() {} };
+			};
+			const withFallback = await createPhoneUploadSession({
+				host: "127.0.0.1",
+				enableTunnel: true,
+				reuseExisting: true,
+				forceQuickTunnel: true,
+				tunnelSpawner: fallbackSpawner,
+			});
+			assert.equal(withFallback.sessionId, session.sessionId);
+			assert.equal(withFallback.token, session.token);
+			assert.equal(withFallback.namedTunnelUrl, "https://study.example.com");
+			assert.equal(withFallback.quickTunnelStatus, "ready");
+			assert.equal(withFallback.quickTunnelUrl, "https://backup-1.trycloudflare.com");
+
 			const polled = pollPhoneUploadSession(session.sessionId, 0);
 			assert.equal(polled.tunnelStatus, "ready");
 			assert.equal(polled.tunnelUrl, "https://study.example.com");
+			assert.equal(polled.quickTunnelStatus, "ready");
+			assert.equal(polled.quickTunnelUrl, "https://backup-1.trycloudflare.com");
+
+			// Refreshing fallback Quick HTTPS rotates only the standby tunnel, preserving sessionId/token and Named Tunnel.
+			const refreshed = await createPhoneUploadSession({
+				host: "127.0.0.1",
+				enableTunnel: true,
+				reuseExisting: true,
+				forceQuickTunnel: true,
+				refreshTunnel: true,
+				tunnelSpawner: fallbackSpawner,
+			});
+			assert.equal(refreshed.sessionId, session.sessionId);
+			assert.equal(refreshed.token, session.token);
+			assert.equal(refreshed.namedTunnelUrl, "https://study.example.com");
+			assert.equal(refreshed.quickTunnelUrl, "https://backup-2.trycloudflare.com");
+			assert.equal(fallbackSpawns, 2);
+
 			await closePhoneUploadSession(session.sessionId);
+			await stopPhoneUploadTunnel();
 		} finally {
 			registerNamedTunnelProvider(null);
 		}
