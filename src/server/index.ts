@@ -144,8 +144,10 @@ export {
 	type WebShareAuthSummary,
 } from "./web-share-auth.ts";
 export {
+	attachRemotePresenceStream,
 	clearRemotePresenceHistory,
 	flushRemotePresenceSync,
+	getActivePresenceStreamCount,
 	getDefaultRemotePresencePath,
 	getRemotePresenceSnapshot,
 	inferMobileTabActivity,
@@ -153,7 +155,9 @@ export {
 	PRESENCE_ACTIVE_WINDOW_MS,
 	PRESENCE_IDLE_WINDOW_MS,
 	recordRemotePresence,
+	setRemotePresenceLeaveState,
 	setRemotePresenceNotify,
+	subscribeRemotePresence,
 	type PresenceBeatInput,
 	type PresenceStatus,
 	type PresenceSurface,

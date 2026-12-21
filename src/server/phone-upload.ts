@@ -33,7 +33,13 @@ import {
 } from "./phone-companion.ts";
 import { buildMobileHtml, resolveMobileAsset } from "./phone-mobile-ui.ts";
 import { sendCompressedPayload } from "./http-compression.ts";
-import { inferMobileTabActivity, recordRemotePresence } from "./remote-presence.ts";
+import {
+	attachRemotePresenceStream,
+	getActivePresenceStreamCount,
+	inferMobileTabActivity,
+	recordRemotePresence,
+	setRemotePresenceLeaveState,
+} from "./remote-presence.ts";
 import { startTailscaleFunnelTunnel } from "./tailscale-tunnel.ts";
 import { ensureCloudflaredBinary, probeTunnelUrl, waitForTunnelReadiness } from "./tunnel-binary.ts";
 
@@ -1592,6 +1598,52 @@ function dispatchPhoneCompanionRoutes(
 		return;
 	}
 
+	if (req.method === "GET" && segments.length === 4 && segments[2] === "companion" && segments[3] === "presence-stream") {
+		const meta = uiMeta?.presenceMeta;
+		const accountId = meta?.accountId ?? "qr-companion";
+		res.socket?.setNoDelay?.(true);
+		res.socket?.setTimeout?.(0);
+		res.setTimeout?.(0);
+		res.writeHead(200, {
+			"Content-Type": "text/event-stream; charset=utf-8",
+			"Cache-Control": "no-store, no-transform",
+			Connection: "keep-alive",
+			"X-Accel-Buffering": "no",
+		});
+		res.flushHeaders?.();
+		try {
+			res.write("event: connected\ndata: {\"ok\":true}\n\n");
+		} catch {
+			// Will clean up below
+		}
+
+		const detach = session.chatsDir ? () => {} : attachRemotePresenceStream(accountId, meta?.filePath);
+		recordMobilePresence("Mobile Companion");
+
+		let closed = false;
+		const keepalive = setInterval(() => {
+			if (closed || res.writableEnded || res.destroyed) return;
+			try {
+				res.write(": keepalive\n\n");
+			} catch {
+				cleanup();
+			}
+		}, 15_000);
+		keepalive.unref?.();
+
+		const cleanup = () => {
+			if (closed) return;
+			closed = true;
+			clearInterval(keepalive);
+			detach();
+		};
+		req.on("close", cleanup);
+		res.on("close", cleanup);
+		res.on("error", cleanup);
+		touchIfReal();
+		return;
+	}
+
 	if (req.method === "POST" && segments.length === 4 && segments[2] === "companion" && segments[3] === "presence") {
 		void (async () => {
 			try {
@@ -1602,6 +1654,20 @@ function dispatchPhoneCompanionRoutes(
 					const chatId = typeof body.chatId === "string" && body.chatId.trim() ? body.chatId.trim() : null;
 					const chatTitle = typeof body.chatTitle === "string" && body.chatTitle.trim() ? body.chatTitle.trim() : null;
 					recordMobilePresence(inferMobileTabActivity(tab), chatId, chatTitle);
+				} else if (!session.chatsDir) {
+					const meta = uiMeta?.presenceMeta;
+					const accountId = meta?.accountId ?? "qr-companion";
+					const leaveState: "idle" | "offline" = body.state === "offline" ? "offline" : "idle";
+					if (
+						leaveState !== "offline" ||
+						getActivePresenceStreamCount(accountId, meta?.filePath) <= 1
+					) {
+						setRemotePresenceLeaveState({
+							accountId,
+							state: leaveState,
+							filePath: meta?.filePath,
+						});
+					}
 				}
 			} catch {
 				// Ignore malformed heartbeats

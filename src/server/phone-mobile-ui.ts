@@ -3515,16 +3515,47 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     } catch (e) {}
   }
 
+  function sendPresenceLeave(leaveState) {
+    try {
+      var payload = JSON.stringify({ visible: false, state: leaveState === "offline" ? "offline" : "idle" });
+      if (navigator.sendBeacon) {
+        var blob = new Blob([payload], { type: "application/json" });
+        if (navigator.sendBeacon(COMPANION_URL + "/presence", blob)) return;
+      }
+      fetch(COMPANION_URL + "/presence", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+        keepalive: true
+      }).catch(function () {});
+    } catch (e) {}
+  }
+
+  function startPresenceStream() {
+    try {
+      if (typeof EventSource === "undefined") return;
+      var es = new EventSource(COMPANION_URL + "/presence-stream");
+      es.onerror = function () {};
+      window.addEventListener("pagehide", function () {
+        try { es.close(); } catch (e) {}
+      });
+    } catch (e) {}
+  }
+
   if (INITIAL_COMPANION_STATE) {
     applyCompanionState(INITIAL_COMPANION_STATE);
   } else {
     loadCompanionState(false);
   }
+  startPresenceStream();
   sendPresence(state.activeTab || "photo");
-  setInterval(function () { sendPresence(); }, 25000);
+  setInterval(function () { sendPresence(); }, 10000);
   document.addEventListener("visibilitychange", function () {
     if (document.visibilityState !== "hidden") sendPresence();
+    else sendPresenceLeave("idle");
   });
+  window.addEventListener("pagehide", function () { sendPresenceLeave("offline"); });
+  window.addEventListener("beforeunload", function () { sendPresenceLeave("offline"); });
 })();
 </script>
 </body>

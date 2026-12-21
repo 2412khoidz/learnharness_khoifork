@@ -25,11 +25,14 @@ import {
 	WEB_AUTH_COOKIE,
 } from "../src/server/web-share-auth.ts";
 import {
+	attachRemotePresenceStream,
 	flushRemotePresenceSync,
 	getRemotePresenceSnapshot,
 	recordRemotePresence,
 	resetRemotePresenceCacheForTests,
+	setRemotePresenceLeaveState,
 	setRemotePresenceNotify,
+	subscribeRemotePresence,
 } from "../src/server/remote-presence.ts";
 import { GET as getPresenceRoute, POST as postPresenceRoute } from "../app/api/web-share/presence/route.ts";
 
@@ -787,7 +790,7 @@ it("tracks live accountability presence across Web Share, /mobile, and disk pers
 	assert.equal(may.surface, "mobile");
 	assert.equal(may.deviceLabel, "iPhone · Safari");
 	assert.equal(may.todayActiveMs, 55_000, "only real active gaps (30s + 25s) must be credited");
-	assert.equal(may.currentStreakMs, 25_000);
+	assert.equal(may.currentStreakMs, 30_000); // active streak includes elapsed ms up to snapshot `now` (t0+10:30 -> t0+11:00)
 	assert.equal(may.recentDays.length, 7);
 	assert.equal(may.todaySessions.length, 2);
 
@@ -883,6 +886,75 @@ it("tracks live accountability presence across Web Share, /mobile, and disk pers
 		const liveSnap = getRemotePresenceSnapshot({ filePath: presenceFilePath });
 		assert.equal(liveSnap.accounts[0]?.status, "active");
 		assert.equal(liveSnap.accounts[0]?.activity, "Ôn vấn đáp");
+
+		// Instant push subscriber & leave states (idle/offline) with zero wait
+		let pushCount = 0;
+		const unsub = subscribeRemotePresence(() => {
+			pushCount++;
+		}, presenceFilePath);
+		const idleBeat = await rawHttpPost(
+			"/__auth/presence",
+			JSON.stringify({ surface: "web", path: "/oral-exam", visible: false, state: "idle" }),
+			{ "content-type": "application/json", cookie },
+		);
+		assert.equal(idleBeat.status, 200);
+		assert.equal(getRemotePresenceSnapshot({ filePath: presenceFilePath }).accounts[0]?.status, "idle");
+		assert.ok(pushCount >= 1, "idle transition must notify subscribers immediately");
+
+		const offlineBeat = await rawHttpPost(
+			"/__auth/presence",
+			JSON.stringify({ surface: "web", path: "/oral-exam", visible: false, state: "offline" }),
+			{ "content-type": "application/json", cookie },
+		);
+		assert.equal(offlineBeat.status, 200);
+		assert.equal(getRemotePresenceSnapshot({ filePath: presenceFilePath }).accounts[0]?.status, "offline");
+		assert.ok(pushCount >= 2, "offline transition must notify subscribers immediately");
+
+		// Away time between offline and next online beat must NOT be credited
+		const beforeOnlineMs = getRemotePresenceSnapshot({ filePath: presenceFilePath }).accounts[0]?.todayActiveMs ?? 0;
+		const rejoinNow = Date.now() + 30_000;
+		recordRemotePresence({
+			accountId: "may",
+			name: "Mây",
+			emoji: "☁️",
+			surface: "web",
+			activity: "Đang học bài",
+			now: rejoinNow,
+			filePath: presenceFilePath,
+		});
+		assert.equal(
+			getRemotePresenceSnapshot({ filePath: presenceFilePath, now: rejoinNow }).accounts[0]?.todayActiveMs,
+			beforeOnlineMs,
+			"time spent explicitly offline must not be credited",
+		);
+
+		// Multi-tab stream tracking stays online until the last tab closes
+		const detach1 = attachRemotePresenceStream("may", presenceFilePath, 20);
+		const detach2 = attachRemotePresenceStream("may", presenceFilePath, 20);
+		detach1();
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		assert.equal(
+			getRemotePresenceSnapshot({ filePath: presenceFilePath }).accounts[0]?.status,
+			"active",
+			"closing one of two tabs must keep account active",
+		);
+		assert.equal(
+			setRemotePresenceLeaveState({
+				accountId: "may",
+				state: "offline",
+				filePath: presenceFilePath,
+				onlyIfNoStreams: true,
+			}),
+			false,
+		);
+		detach2();
+		await new Promise((resolve) => setTimeout(resolve, 80));
+		assert.equal(
+			getRemotePresenceSnapshot({ filePath: presenceFilePath }).accounts[0]?.status,
+			"offline",
+			"closing the last tab must mark account offline after grace window",
+		);
+		unsub();
 	} finally {
 		resetWebShareAuthRateLimitForTests();
 		resetRemotePresenceCacheForTests(presenceFilePath);

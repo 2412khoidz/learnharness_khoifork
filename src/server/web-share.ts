@@ -34,10 +34,13 @@ import {
 	type PhoneTunnelSpawner,
 } from "./phone-upload.ts";
 import {
+	attachRemotePresenceStream,
 	flushRemotePresenceSync,
+	getActivePresenceStreamCount,
 	getDefaultRemotePresencePath,
 	inferWebActivity,
 	recordRemotePresence,
+	setRemotePresenceLeaveState,
 } from "./remote-presence.ts";
 import { stores } from "./stores.ts";
 import {
@@ -950,6 +953,7 @@ function handleProxyRequest(
 		const isApiOrStream =
 			parsedUrl.pathname.startsWith("/api") ||
 			parsedUrl.pathname === "/__auth/presence" ||
+			parsedUrl.pathname === "/__auth/presence-stream" ||
 			parsedUrl.pathname.startsWith("/mobile/companion") ||
 			parsedUrl.pathname.startsWith("/mobile/upload") ||
 			parsedUrl.pathname.startsWith("/mobile/voice") ||
@@ -985,11 +989,60 @@ function handleProxyRequest(
 				)
 			: null;
 
+	if (req.method === "GET" && parsedUrl.pathname === "/__auth/presence-stream") {
+		const accountId = verifiedAuth ? verifiedAuth.accountId : "share-guest";
+		const pathParam = parsedUrl.searchParams.get("path") ?? "/";
+		const inferred = inferWebActivity(pathParam);
+		res.socket?.setNoDelay?.(true);
+		res.socket?.setTimeout?.(0);
+		res.setTimeout?.(0);
+		const headers: http.OutgoingHttpHeaders = {
+			"Content-Type": "text/event-stream; charset=utf-8",
+			"Cache-Control": "no-store, no-transform",
+			Connection: "keep-alive",
+			"X-Accel-Buffering": "no",
+		};
+		if (refreshedAuthCookieHeader) headers["Set-Cookie"] = refreshedAuthCookieHeader;
+		res.writeHead(200, headers);
+		res.flushHeaders?.();
+		try {
+			res.write("event: connected\ndata: {\"ok\":true}\n\n");
+		} catch {
+			// Will clean up below
+		}
+
+		const detach = attachRemotePresenceStream(accountId, session.presenceFilePath);
+		recordProxyPresence(session, req, verifiedAuth, "web", inferred.activity, inferred.chatId);
+
+		let closed = false;
+		const keepalive = setInterval(() => {
+			if (closed || res.writableEnded || res.destroyed) return;
+			try {
+				res.write(": keepalive\n\n");
+			} catch {
+				cleanup();
+			}
+		}, 15_000);
+		keepalive.unref?.();
+
+		const cleanup = () => {
+			if (closed) return;
+			closed = true;
+			clearInterval(keepalive);
+			detach();
+		};
+		req.on("close", cleanup);
+		res.on("close", cleanup);
+		res.on("error", cleanup);
+		return;
+	}
+
 	if (req.method === "POST" && parsedUrl.pathname === "/__auth/presence") {
 		void (async () => {
 			try {
 				const raw = await readSmallRequestBody(req, 4 * 1024);
 				const body = raw.trim() ? (JSON.parse(raw) as Record<string, unknown>) : {};
+				const accountId = verifiedAuth ? verifiedAuth.accountId : "share-guest";
 				const visible = body.visible !== false;
 				if (visible) {
 					const pathStr = typeof body.path === "string" ? body.path : "/";
@@ -998,6 +1051,18 @@ function handleProxyRequest(
 					const surface: "web" | "mobile" = body.surface === "mobile" ? "mobile" : "web";
 					const activity = typeof body.activity === "string" && body.activity.trim() ? body.activity.trim() : inferred.activity;
 					recordProxyPresence(session, req, verifiedAuth, surface, activity, chatId);
+				} else {
+					const leaveState: "idle" | "offline" = body.state === "offline" ? "offline" : "idle";
+					if (
+						leaveState !== "offline" ||
+						getActivePresenceStreamCount(accountId, session.presenceFilePath) <= 1
+					) {
+						setRemotePresenceLeaveState({
+							accountId,
+							state: leaveState,
+							filePath: session.presenceFilePath,
+						});
+					}
 				}
 			} catch {
 				// Ignore malformed heartbeats
