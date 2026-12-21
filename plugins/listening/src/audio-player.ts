@@ -38,6 +38,8 @@ export function createListeningAudioPlayer(
     startSec: number;
     endSec: number;
     compact?: boolean;
+    /** Preload the single active pending clip immediately for 0ms tap-to-play; historical cards stay preload="none". */
+    preloadActive?: boolean;
     signal: AbortSignal;
     onTelemetry?: (telemetry: PlaybackTelemetry) => void;
     onTimeUpdate?: (currentSec: number) => void;
@@ -134,18 +136,18 @@ export function createListeningAudioPlayer(
   errorEl.hidden = true;
 
   const audio = doc.createElement("audio");
-  audio.preload = "none";
+  audio.preload = options.preloadActive ? "auto" : "none";
   audio.setAttribute("playsinline", "");
-  // Lazy-load: do NOT assign audio.src until the learner taps Play, avoiding
-  // parallel audio downloads for every historical card in a session.
+  // Lazy-load historical cards (preload="none"); eagerly buffer ONLY the single active pending clip.
   let loadedClipStart: number | null = null;
   let loadedClipEnd: number | null = null;
   let audioBaseOffset = 0;
   let usingFullFallback = false;
+  let clipUnavailable = false;
   let srcAssigned = false;
 
   const ensureAudioSource = (fromSec: number, toSec: number, forceFull = false): boolean => {
-    const wantClip = !forceFull && (toSec - fromSec) <= MAX_CLIP_SECONDS;
+    const wantClip = !forceFull && !clipUnavailable && (toSec - fromSec) <= MAX_CLIP_SECONDS;
     if (wantClip) {
       const covered =
         srcAssigned &&
@@ -174,6 +176,10 @@ export function createListeningAudioPlayer(
     audio.src = buildListeningAudioUrl(options.audioPath);
     return true;
   };
+
+  if (options.preloadActive) {
+    ensureAudioSource(clipStart, clipEnd, false);
+  }
 
   root.append(topRow, controls, progressRow, errorEl);
   container.append(root);
@@ -338,22 +344,35 @@ export function createListeningAudioPlayer(
 
   audio.addEventListener("error", () => {
     if (disposed || !srcAssigned) return;
+    if (!playing) {
+      // Background preload failed (e.g., ffmpeg unavailable): defer full-file stream until user clicks Play.
+      audio.preload = "none";
+      audio.muted = false;
+      srcAssigned = false;
+      loadedClipStart = null;
+      loadedClipEnd = null;
+      if (!usingFullFallback) clipUnavailable = true;
+      try {
+        audio.removeAttribute("src");
+        audio.load();
+      } catch { /* ignore */ }
+      return;
+    }
     if (!usingFullFallback) {
       // Server returned 501 (e.g. ffmpeg unavailable); retry seamlessly with full-file stream.
+      clipUnavailable = true;
       ensureAudioSource(clipStart, clipEnd, true);
       pendingSeekSec = activeStart;
       audio.muted = activeStart > 0.15;
       try { audio.playbackRate = playbackRate; } catch { /* ignore */ }
-      if (playing) {
-        void audio.play()?.catch(() => {
-          if (!disposed) {
-            audio.muted = false;
-            setPlayingState(false);
-            errorEl.textContent = "Không tải được audio từ máy chủ. Kiểm tra file nguồn hoặc kết nối Web Share.";
-            errorEl.hidden = false;
-          }
-        });
-      }
+      void audio.play()?.catch(() => {
+        if (!disposed) {
+          audio.muted = false;
+          setPlayingState(false);
+          errorEl.textContent = "Không tải được audio từ máy chủ. Kiểm tra file nguồn hoặc kết nối Web Share.";
+          errorEl.hidden = false;
+        }
+      });
       return;
     }
     audio.muted = false;

@@ -609,6 +609,10 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
 
         <div id="reader-busy" class="pulse hidden">Tutor is thinking and composing a response...</div>
         <div id="reader-messages" class="msg-list"></div>
+        <div id="reader-live-stream" class="msg assistant hidden" style="margin-bottom:8px;border:1px solid var(--border)">
+          <div class="msg-role" id="reader-live-role">Tutor · live</div>
+          <div class="rich" id="reader-live-body"></div>
+        </div>
 
         <div id="reader-listening-wrap" class="l-card is-pending hidden"></div>
 
@@ -1001,7 +1005,10 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     listeningPlayers: [],
     pendingListeningSig: "",
     pendingListeningPlayer: null,
-    activeAudioStopper: null
+    activeAudioStopper: null,
+    eventSource: null,
+    eventChatId: null,
+    companionDirty: false
   };
   var voiceSavedSession = null;
   document.addEventListener("lh-phone-voice-saved", function (event) {
@@ -1090,9 +1097,13 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
       byId("tab-" + t).classList.toggle("active", t === name);
       byId("panel-" + t).classList.toggle("active", t === name);
     });
-    if (name !== "exam") stopPolling();
+    if (name !== "exam") {
+      disconnectSessionEvents();
+      stopPolling();
+    }
     if (name === "cards" || name === "exam") ensureReadingAssetsLoaded(true);
-    if (name !== "photo") loadCompanionState(state.hydrated);
+    if (name !== "photo") loadCompanionState(state.hydrated && !state.companionDirty);
+    if (name !== "exam") state.companionDirty = false;
     if (name === "voice") {
       ensureVoiceLoaded(function () {
         document.dispatchEvent(new CustomEvent("lh-phone-tab", { detail: state.activeTab }));
@@ -1755,6 +1766,107 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
       });
   }
 
+  function clearLiveStream() {
+    var box = byId("reader-live-stream");
+    var body = byId("reader-live-body");
+    if (box) box.classList.add("hidden");
+    if (body) body.innerHTML = "";
+  }
+
+  function showLiveStream(text, status) {
+    var busyEl = byId("reader-busy");
+    if (busyEl) {
+      busyEl.textContent = status || "Tutor đang phản hồi...";
+      busyEl.classList.remove("hidden");
+    }
+    var box = byId("reader-live-stream");
+    var role = byId("reader-live-role");
+    var body = byId("reader-live-body");
+    if (!box || !body) return;
+    if (text && text.trim()) {
+      if (role) role.textContent = status || "Tutor · live";
+      body.innerHTML = renderRichMath(text);
+      box.classList.remove("hidden");
+      var msgBox = byId("reader-messages");
+      if (msgBox) msgBox.scrollTop = msgBox.scrollHeight;
+    } else {
+      box.classList.add("hidden");
+    }
+  }
+
+  function disconnectSessionEvents() {
+    if (state.eventSource) {
+      try { state.eventSource.close(); } catch (e) {}
+      state.eventSource = null;
+    }
+    state.eventChatId = null;
+    clearLiveStream();
+  }
+
+  function connectSessionEvents(chatId) {
+    if (!chatId || typeof EventSource !== "function") {
+      if (state.activeSession && state.activeSession.busy) schedulePoll(chatId, 70);
+      return;
+    }
+    if (state.eventSource && state.eventChatId === chatId && state.eventSource.readyState !== 2) return;
+    disconnectSessionEvents();
+    state.eventChatId = chatId;
+    var es;
+    try {
+      es = new EventSource(COMPANION_URL + "/events?chatId=" + encodeURIComponent(chatId));
+    } catch (e) {
+      if (state.activeSession && state.activeSession.busy) schedulePoll(chatId, 70);
+      return;
+    }
+    state.eventSource = es;
+
+    es.addEventListener("ready", function () {
+      if (state.eventSource !== es) return;
+      stopPolling();
+    });
+
+    es.addEventListener("busy", function (ev) {
+      if (state.eventSource !== es || state.activeTab !== "exam" || !state.activeSession || state.activeSession.id !== chatId) return;
+      try {
+        var data = JSON.parse(ev.data || "{}");
+        var isBusy = Boolean(data.busy);
+        state.activeSession.busy = isBusy;
+        byId("reader-busy").classList.toggle("hidden", !isBusy);
+        var nextBtn = byId("reader-next-problem");
+        if (nextBtn) nextBtn.disabled = isBusy;
+        if (isBusy) byId("reader-status").textContent = "Tutor đang phản hồi (live)...";
+      } catch (e) {}
+    });
+
+    es.addEventListener("delta", function (ev) {
+      if (state.eventSource !== es || state.activeTab !== "exam" || !state.activeSession || state.activeSession.id !== chatId) return;
+      try {
+        var data = JSON.parse(ev.data || "{}");
+        showLiveStream(data.text || "", data.status || "Tutor đang viết...");
+        byId("reader-status").textContent = data.status || "Tutor đang viết...";
+      } catch (e) {}
+    });
+
+    es.addEventListener("session", function (ev) {
+      if (state.eventSource !== es || state.activeTab !== "exam" || !state.activeSession || state.activeSession.id !== chatId) return;
+      try {
+        var detail = JSON.parse(ev.data || "null");
+        if (!detail || detail.id !== chatId) return;
+        clearLiveStream();
+        renderSessionDetail(detail);
+        state.companionDirty = true;
+        byId("reader-status").textContent = detail.busy ? "Tutor đang phản hồi (live)..." : "Đã đồng bộ";
+      } catch (e) {}
+    });
+
+    es.onerror = function () {
+      if (state.eventSource !== es) return;
+      if (state.activeTab === "exam" && state.activeSession && state.activeSession.id === chatId && state.activeSession.busy) {
+        schedulePoll(chatId, 20);
+      }
+    };
+  }
+
   function stopPolling() {
     state.pollGen++;
     if (state.pollTimer) {
@@ -1771,18 +1883,19 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
       fetchJson(COMPANION_URL + "/session?chatId=" + encodeURIComponent(chatId), {}, 20000)
         .then(function (detail) {
           if (gen !== state.pollGen || state.activeTab !== "exam" || !state.activeSession || state.activeSession.id !== chatId) return;
+          clearLiveStream();
           renderSessionDetail(detail);
           if (detail.busy) {
             schedulePoll(chatId, attemptsLeft - 1);
           } else {
-            byId("reader-status").textContent = "Up to date.";
-            loadCompanionState();
+            state.companionDirty = true;
+            byId("reader-status").textContent = "Đã đồng bộ";
           }
         })
         .catch(function () {
           if (gen === state.pollGen && state.activeTab === "exam" && attemptsLeft > 1) schedulePoll(chatId, attemptsLeft - 1);
         });
-    }, 1200);
+    }, 900);
   }
 
   function formatSec(sec) {
@@ -1882,13 +1995,14 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     errEl.className = "l-err hidden";
 
     var audio = document.createElement("audio");
-    audio.preload = "none";
+    audio.preload = opts.preloadActive ? "auto" : "none";
     audio.setAttribute("playsinline", "");
     var MAX_CLIP_SEC = 180;
     var loadedStart = null;
     var loadedEnd = null;
     var baseOffset = 0;
     var usingFull = false;
+    var clipUnavailable = false;
     var srcSet = false;
 
     function buildAudioUrl(fromSec, toSec, forceFull) {
@@ -1899,7 +2013,7 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
       return base + "&start=" + s.toFixed(2) + "&end=" + e.toFixed(2) + "&strict=1";
     }
     function ensureSrc(fromSec, toSec, forceFull) {
-      if (!forceFull && (toSec - fromSec) <= MAX_CLIP_SEC) {
+      if (!forceFull && !clipUnavailable && (toSec - fromSec) <= MAX_CLIP_SEC) {
         if (srcSet && !usingFull && loadedStart !== null && loadedEnd !== null && fromSec >= loadedStart && toSec <= loadedEnd) {
           return false;
         }
@@ -1921,6 +2035,9 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
       srcSet = true;
       audio.src = buildAudioUrl(0, 0, true);
       return true;
+    }
+    if (opts.preloadActive && (clipEnd - clipStart) <= MAX_CLIP_SEC) {
+      ensureSrc(clipStart, clipEnd, false);
     }
 
     box.appendChild(meta);
@@ -2060,22 +2177,33 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     });
     audio.addEventListener("error", function () {
       if (disposed || !srcSet) return;
+      if (!playing) {
+        // Silent fallback when a background preload fails (e.g. ffmpeg unavailable on host);
+        // do NOT download full file or show an error until the learner actually taps Play.
+        audio.preload = "none";
+        audio.muted = false;
+        srcSet = false;
+        loadedStart = null;
+        loadedEnd = null;
+        if (!usingFull) clipUnavailable = true;
+        try { audio.removeAttribute("src"); audio.load(); } catch (e) {}
+        return;
+      }
       if (!usingFull) {
+        clipUnavailable = true;
         ensureSrc(clipStart, clipEnd, true);
         pendingSeek = activeStart;
         audio.muted = activeStart > 0.15;
         try { audio.playbackRate = speed; } catch (e) {}
-        if (playing) {
-          var rp = audio.play();
-          if (rp && rp.catch) rp.catch(function () {
-            if (!disposed) {
-              audio.muted = false;
-              setPlaying(false);
-              errEl.textContent = "Không tải được audio. Kiểm tra kết nối hoặc file nguồn trên máy tính.";
-              errEl.classList.remove("hidden");
-            }
-          });
-        }
+        var rp = audio.play();
+        if (rp && rp.catch) rp.catch(function () {
+          if (!disposed) {
+            audio.muted = false;
+            setPlaying(false);
+            errEl.textContent = "Không tải được audio. Kiểm tra kết nối hoặc file nguồn trên máy tính.";
+            errEl.classList.remove("hidden");
+          }
+        });
         return;
       }
       audio.muted = false;
@@ -2338,6 +2466,7 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
       trackTitle: pl.trackTitle,
       startSec: pl.startSec,
       endSec: pl.endSec,
+      preloadActive: true,
       onTelemetry: function (tel) {
         ans.replayCount = Math.max(ans.replayCount, tel.replayCount || 0);
         ans.playbackRate = tel.playbackRate || 1;
@@ -2591,9 +2720,10 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     byId("reader-status").textContent = "Loading lesson...";
     return fetchJson(COMPANION_URL + "/session?chatId=" + encodeURIComponent(chatId), {}, 25000)
       .then(function (detail) {
+        clearLiveStream();
         renderSessionDetail(detail);
-        byId("reader-status").textContent = detail.busy ? "Tutor is responding..." : "Ready";
-        if (detail.busy) schedulePoll(chatId, 60);
+        byId("reader-status").textContent = detail.busy ? "Tutor đang phản hồi (live)..." : "Đã đồng bộ";
+        connectSessionEvents(chatId);
       })
       .catch(function (err) {
         byId("reader-status").textContent = "Failed to load: " + err.message;
@@ -2604,7 +2734,8 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
   function sendMobileSessionAction(payload, btn) {
     if (!state.activeSession) return;
     if (btn) btn.disabled = true;
-    byId("reader-status").textContent = "Sending to desktop tutor...";
+    byId("reader-status").textContent = "Đang gửi...";
+    connectSessionEvents(state.activeSession.id);
     fetchJson(COMPANION_URL + "/session", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2618,13 +2749,15 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
           renderAttachmentChips("reader");
         }
         if (res && (res.triggeredAiTurn || (res.session && res.session.busy))) {
-          byId("reader-status").textContent = "Tutor is responding (live polling)...";
-          schedulePoll(state.activeSession.id, 70);
-        } else if (payload.note !== undefined && !payload.replyText && !payload.selectedValues && !payload.dontKnow && !(payload.attachmentPaths && payload.attachmentPaths.length)) {
+          byId("reader-status").textContent = "Tutor đang phản hồi (live)...";
+          if (!state.eventSource || state.eventSource.readyState === 2) {
+            schedulePoll(state.activeSession.id, 70);
+          }
+        } else if (payload.note !== undefined && !payload.replyText && !payload.selectedValues && !payload.dontKnow && !(payload.attachmentPaths && payload.attachmentPaths.length) && !payload.nextProblem && !payload.listeningSubmission) {
           byId("reader-status").textContent = "Notes saved to desktop.";
         } else {
-          byId("reader-status").textContent = "Delivered to session.";
-          loadCompanionState();
+          state.companionDirty = true;
+          byId("reader-status").textContent = "Đã đồng bộ";
         }
       })
       .catch(function (err) {
@@ -2656,12 +2789,13 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
           renderAttachmentChips("new");
         }
         if (res && res.session) {
+          clearLiveStream();
           renderSessionDetail(res.session);
+          connectSessionEvents(res.session.id);
           if (res.triggeredAiTurn || res.session.busy) {
-            byId("reader-status").textContent = "Tutor is composing opening lesson...";
-            schedulePoll(res.session.id, 70);
+            byId("reader-status").textContent = "Tutor đang soạn bài mở đầu (live)...";
           }
-          loadCompanionState();
+          state.companionDirty = true;
         }
       })
       .catch(function (err) {
@@ -2770,6 +2904,7 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
   });
 
   byId("reader-back").addEventListener("click", function () {
+    disconnectSessionEvents();
     stopPolling();
     stopMobileListeningPlayers(state.listeningPlayers);
     renderMobilePendingListening(null);

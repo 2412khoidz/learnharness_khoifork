@@ -317,6 +317,25 @@ export async function serveAuthorizedListeningAudio(request: Request): Promise<R
 }
 
 /**
+ * Best-effort background prewarm for a listening clip so the 48kbps mono MP3
+ * is already cached on disk before the learner taps Play. Never throws.
+ */
+export async function prewarmListeningClip(rawPath: string, startSec: number, endSec: number): Promise<void> {
+	try {
+		if (!rawPath || rawPath.length > MAX_PATH_LENGTH) return;
+		if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || startSec < 0 || endSec <= startSec) return;
+		if (endSec - startSec > MAX_CLIP_DURATION_SEC) return;
+		const absolute = resolveSourcePath(rawPath);
+		if (!listeningAudioMimeType(absolute)) return;
+		const stat = await fs.stat(absolute);
+		if (!stat.isFile() || stat.size <= 64 * 1024 || stat.size > MAX_AUDIO_BYTES) return;
+		await ensureClippedAudio(absolute, stat, startSec, startSec + Math.max(0.5, endSec - startSec));
+	} catch {
+		// Prewarm is strictly best-effort.
+	}
+}
+
+/**
  * Desktop/Web-Share entry point wrapping `serveAuthorizedListeningAudio` with
  * the standard `apiRequestRefusal` capability check.
  */

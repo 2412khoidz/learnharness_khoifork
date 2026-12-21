@@ -72,7 +72,7 @@ const sharedSchemaProperties = {
   },
   cues: {
     type: "array",
-    description: "Optional timestamped cue lines within [startSec, endSec] so the learner can click any line to replay it after submission.",
+    description: "Optional override cues within [startSec, endSec]. Normally OMIT this field to keep responses fast — the app automatically loads clickable timestamped lines from the track's paired .vtt/.srt file after submission.",
     items: {
       type: "object",
       properties: {
@@ -153,7 +153,7 @@ const sharedGuidance =
   "(2) Inside every listening_probe / listening_question / listening_problem card in the chat, the learner sees an embedded audio player with buttons '▶ Nghe' (Play/Pause), '↺ -2s' (rewind 2 seconds), 'Lặp' (loop clip), speed pills '0.75× / 0.85× / 1× / 1.25×', a progress bar, a replay counter, and (in dictation/gap-fill) '💡 Gợi ý chữ đầu' (first-letter hint). The transcript stays completely hidden until they click 'Submit answer'. " +
   "(3) Immediately after 'Submit answer', the answered card reveals the color-coded word/blank diff, a '🐢 Nghe lại chậm 0.75×' button, a '🎯 Nghe đoạn đáp án' button (when evidenceStartSec/evidenceEndSec is provided), and the revealed transcript where clicking any cue line replays that exact timestamp. " +
   "Choose mode to fit the learner's level: for A2/Elementary learners, prefer 'gap-fill' (hide 2-4 target grammar/pronunciation words with '___' while keeping hard proper nouns visible), short 1-sentence 'dictation' (4-10 seconds), or 'comprehension' (multiple choice or short answer on a 15-60s dialogue). " +
-  "Always pass the matching cues[] slice inside payload so after submission the learner can click any line to replay it. " +
+  "Omit payload.cues in normal usage to save tokens and latency — the app automatically loads clickable timestamped lines for [startSec, endSec] from the paired .vtt/.srt file after submission. " +
   "Never guess timestamps — always copy startSec/endSec directly from listening_load_track. " +
   "After submission, inspect the automatic local grading result (accuracy, missedWords, substitutedPairs, blankResults, replayCount, playbackRate, usedHint): teach specifically why the ear missed those words (weak forms, contractions, linking/connected speech, final -s/-ed, stress, or tense contrast), invite the learner to click '🐢 Nghe lại chậm 0.75×' or click the misheard transcript line to compare at 0.75x then 1x, and adapt the next clip accordingly.";
 

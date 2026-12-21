@@ -5,7 +5,8 @@ import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
-import { serveListeningAudio } from "../src/server/listening-audio.ts";
+import { emit } from "../src/core/events.ts";
+import { prewarmListeningClip, serveListeningAudio } from "../src/server/listening-audio.ts";
 import { getMobileCompanionSessionDetail } from "../src/server/phone-companion.ts";
 import { closePhoneUploadSession, createPhoneUploadSession } from "../src/server/phone-upload.ts";
 import { buildMobileHtml } from "../src/server/phone-mobile-ui.ts";
@@ -343,6 +344,14 @@ describe("Listening plugin VTT parser, grader, library, and backend", () => {
 
 			const loadOut = await loadTool.execute("c2", { track: "11-01" });
 			assert.match(loadOut.content[0]!.text, /How many quiz answers did you get right\?/);
+			assert.doesNotMatch(loadOut.content[0]!.text, /Granular cues/);
+
+			const loadWithCues = await loadTool.execute("c2b", { track: "11-01", includeCues: true });
+			assert.match(loadWithCues.content[0]!.text, /Granular cues/);
+
+			const rpcCues = await handlers.get("get-cues")!({ audioPath: mp3Path, startSec: 19.7, endSec: 25.4 }) as Array<{ text: string }>;
+			assert.equal(rpcCues.length, 3);
+			assert.match(rpcCues[2]!.text, /haven’t seen the film/);
 
 			// Grade an imperfect dictation answer and verify progress records missed word
 			const gradeOut = await registeredQuestion!.gradeAnswer!({
@@ -523,6 +532,21 @@ describe("Mobile Companion Listening integration", () => {
 			assert.equal(userMsg?.listening?.transcript, payload.transcript);
 			assert.equal(userMsg?.listening?.cues?.length, 1);
 			assert.equal((userMsg?.listening?.grade as { accuracy?: number })?.accuracy, 50);
+
+			// Answered state WITHOUT inline cues: auto-loads clickable cues from sibling .vtt on disk!
+			const siblingAudioPath = path.join(dir, "Empower Track 11-01.mp3");
+			const siblingVttPath = path.join(dir, "Empower Track 11-01.vtt");
+			fs.writeFileSync(siblingAudioPath, "mp3");
+			fs.writeFileSync(siblingVttPath, EMPOWER_SAMPLE_VTT);
+			const noCuesRecord = structuredClone(answeredRecord);
+			const posedSnap = (noCuesRecord.messages[0] as unknown as { lhQuestions: { "0": { input: { payload: Record<string, unknown> } } } }).lhQuestions["0"];
+			posedSnap.input.payload.audioPath = siblingAudioPath;
+			delete posedSnap.input.payload.cues;
+			fs.writeFileSync(path.join(dir, `${chatId}.json`), JSON.stringify(noCuesRecord));
+			const autoCuesDetail = getMobileCompanionSessionDetail(chatId, { chatsDir: dir });
+			const autoMsg = autoCuesDetail.messages.find(m => m.id === "m-2");
+			assert.equal(autoMsg?.listening?.cues?.length, 3, "should auto-load clickable cues from paired .vtt when payload.cues is omitted");
+			assert.match(autoMsg?.listening?.cues?.[0]?.text ?? "", /I remembered/);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
@@ -565,6 +589,16 @@ describe("Mobile Companion Listening integration", () => {
 				const clipRange = await serveListeningAudio(new Request(clipUrl, { headers: { Range: "bytes=0-15" } }));
 				assert.equal(clipRange.status, 206);
 				assert.equal(clipRange.headers.get("x-lh-clip-applied"), "1");
+
+				// prewarmListeningClip should warm another range cleanly and ignore missing/tiny paths
+				await prewarmListeningClip(longPath, 8.0, 12.0);
+				await prewarmListeningClip(tinyPath, 0, 4);
+				await prewarmListeningClip(path.join(dir, "missing.mp3"), 0, 4);
+				const warmRes = await serveListeningAudio(
+					new Request(`http://localhost:3000/api/listening/audio?path=${encodeURIComponent(longPath)}&start=8.0&end=12.0&strict=1`),
+				);
+				assert.equal(warmRes.status, 200);
+				assert.equal(warmRes.headers.get("x-lh-clip-applied"), "1");
 			}
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
@@ -634,9 +668,53 @@ describe("Mobile Companion Listening integration", () => {
 
 			const html = buildMobileHtml("/p/tok");
 			assert.match(html, /id="reader-next-problem"/);
-			assert.match(html, /audio\.preload\s*=\s*"none"/);
+			assert.match(html, /id="reader-live-stream"/);
+			assert.match(html, /\/events\?chatId=/);
+			assert.match(html, /preloadActive:\s*true/);
+			assert.match(html, /audio\.preload\s*=\s*opts\.preloadActive\s*\?\s*"auto"\s*:\s*"none"/);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("streams live busy and session updates over Mobile Companion SSE /companion/events", async () => {
+		const session = await createPhoneUploadSession({ enableTunnel: false });
+		try {
+			const missingIdRes = await fetch(`http://127.0.0.1:${session.port}/p/${session.token}/companion/events`);
+			assert.equal(missingIdRes.status, 400);
+
+			const ac = new AbortController();
+			const sseRes = await fetch(
+				`http://127.0.0.1:${session.port}/p/${session.token}/companion/events?chatId=chat-sse-test`,
+				{ signal: ac.signal },
+			);
+			assert.equal(sseRes.status, 200);
+			assert.match(sseRes.headers.get("content-type") ?? "", /text\/event-stream/);
+			assert.equal(sseRes.headers.get("x-accel-buffering"), "no");
+
+			const reader = sseRes.body!.getReader();
+			const decoder = new TextDecoder();
+			let buffer = "";
+			const readUntil = async (needle: string): Promise<string> => {
+				const deadline = Date.now() + 3000;
+				while (!buffer.includes(needle)) {
+					if (Date.now() > deadline) throw new Error(`Timed out waiting for ${needle}; got:\n${buffer}`);
+					const { value, done } = await reader.read();
+					if (done) break;
+					buffer += decoder.decode(value, { stream: true });
+				}
+				return buffer;
+			};
+
+			await readUntil("event: ready");
+			emit("turn-started", { chatId: "chat-sse-test" });
+			await readUntil("event: busy");
+			assert.match(buffer, /"chatId":"chat-sse-test"/);
+
+			ac.abort();
+			await reader.cancel().catch(() => {});
+		} finally {
+			await closePhoneUploadSession();
 		}
 	});
 });

@@ -12,6 +12,7 @@ import type {
 } from "../core/attachments.ts";
 import type { ExamPrepPatch } from "../core/exam-prep.ts";
 import type { MobilePlannerCheckInRequest } from "./phone-companion.ts";
+import { subscribe } from "../core/events.ts";
 import { quoteFilePath } from "../core/file-paths.ts";
 import {
 	AttachmentError,
@@ -1547,6 +1548,191 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 				res.removeListener("close", onClose);
 			}
 		})();
+		return;
+	}
+
+	if (req.method === "GET" && segments.length === 4 && segments[2] === "companion" && segments[3] === "events") {
+		const chatId = (url.searchParams.get("chatId") ?? "").trim();
+		if (!chatId) {
+			sendJson(res, 400, { error: "chatId is required" });
+			return;
+		}
+		res.socket?.setNoDelay?.(true);
+		res.writeHead(200, {
+			"Content-Type": "text/event-stream; charset=utf-8",
+			"Cache-Control": "no-cache, no-transform",
+			"Connection": "keep-alive",
+			"X-Accel-Buffering": "no",
+		});
+		res.flushHeaders?.();
+		touchExpiry(session);
+
+		let closed = false;
+		let attachedHandle: unknown = null;
+		let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+		let lastDeltaKey = "";
+
+		const writeEvent = (eventName: string, payload: unknown) => {
+			if (closed || res.writableEnded || res.destroyed) return;
+			try {
+				res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+			} catch {
+				cleanup();
+			}
+		};
+
+		const pushSessionSnapshot = async () => {
+			if (closed) return;
+			try {
+				const detail = await getMobileCompanionSessionDetailAsync(chatId, {
+					chatsDir: session.chatsDir,
+				});
+				if (closed) return;
+				touchExpiry(session);
+				lastDeltaKey = "";
+				writeEvent("session", detail);
+			} catch {
+				// Ignore transient read errors while session is updating.
+			}
+		};
+
+		const extractLiveAssistantSnapshot = (msg: unknown): { text: string; status: string } | null => {
+			if (!msg || typeof msg !== "object" || (msg as { role?: unknown }).role !== "assistant") return null;
+			const content = (msg as { content?: unknown }).content;
+			if (!Array.isArray(content)) return null;
+			const textParts: string[] = [];
+			let hasThinking = false;
+			let activeTool: string | null = null;
+			for (const block of content) {
+				if (!block || typeof block !== "object") continue;
+				const b = block as { type?: unknown; text?: unknown; name?: unknown };
+				if (b.type === "text" && typeof b.text === "string" && b.text.trim()) {
+					textParts.push(b.text);
+				} else if (b.type === "thinking") {
+					hasThinking = true;
+				} else if (b.type === "toolCall" && typeof b.name === "string") {
+					activeTool = b.name;
+				}
+			}
+			const text = textParts.join("\n\n").trim();
+			let status = "Tutor đang phản hồi...";
+			if (activeTool === "listening_problem" || activeTool === "listening_question" || activeTool === "listening_probe") {
+				status = "Đang soạn bài nghe...";
+			} else if (activeTool === "listening_load_track" || activeTool === "listening_list_tracks") {
+				status = "Đang chọn đoạn audio...";
+			} else if (activeTool === "problem") {
+				status = "Đang soạn bài tập tiếp theo...";
+			} else if (activeTool === "conclude") {
+				status = "Đang chốt kết quả bài làm...";
+			} else if (text) {
+				status = "Tutor đang viết...";
+			} else if (hasThinking) {
+				status = "Tutor đang suy nghĩ...";
+			}
+			return { text, status };
+		};
+
+		const attachRunningTurn = () => {
+			if (closed || session.chatsDir) return;
+			void import("./turn-runs.ts")
+				.then(({ runningTurn }) => {
+					if (closed) return;
+					const handle = runningTurn(chatId);
+					if (!handle || handle === attachedHandle) return;
+					attachedHandle = handle;
+					writeEvent("busy", { busy: true });
+					const reader = handle.subscribe().getReader();
+					activeReader = reader;
+					const decoder = new TextDecoder();
+					let buf = "";
+					void (async () => {
+						try {
+							for (;;) {
+								const { done, value } = await reader.read();
+								if (done || closed) break;
+								buf += decoder.decode(value, { stream: true });
+								const frames = buf.split(/\r?\n\r?\n/);
+								buf = frames.pop() ?? "";
+								for (const frame of frames) {
+									for (const line of frame.split(/\r?\n/)) {
+										if (!line.startsWith("data:")) continue;
+										const raw = line.slice(5).trim();
+										if (!raw || raw === "[DONE]") continue;
+										try {
+											const ev = JSON.parse(raw) as { type?: string; message?: unknown };
+											if (ev.type === "message_update" || ev.type === "message_end") {
+												const snap = extractLiveAssistantSnapshot(ev.message);
+												if (snap) {
+													const key = `${snap.status}\0${snap.text}`;
+													if (key !== lastDeltaKey) {
+														lastDeltaKey = key;
+														writeEvent("delta", snap);
+													}
+												}
+											}
+										} catch {
+											// Ignore malformed partial SSE frame
+										}
+									}
+								}
+							}
+						} catch {
+							// Stream aborted or disconnected
+						} finally {
+							if (activeReader === reader) activeReader = null;
+							if (attachedHandle === handle) attachedHandle = null;
+							try { reader.releaseLock(); } catch { /* ignore */ }
+							if (!closed) void pushSessionSnapshot();
+						}
+					})();
+				})
+				.catch(() => {});
+		};
+
+		const unsubscribeEvents = subscribe((ev) => {
+			if (closed) return;
+			if ("chatId" in ev && ev.chatId !== chatId) return;
+			if (ev.type === "turn-started") {
+				writeEvent("busy", { busy: true });
+				attachRunningTurn();
+			} else if (ev.type === "record-changed" || ev.type === "turn-settled") {
+				void pushSessionSnapshot();
+				if (ev.type === "record-changed") attachRunningTurn();
+			}
+		});
+
+		const heartbeat = setInterval(() => {
+			if (closed || res.writableEnded || res.destroyed) {
+				cleanup();
+				return;
+			}
+			try {
+				res.write(": ping\n\n");
+			} catch {
+				cleanup();
+			}
+		}, 20_000);
+		heartbeat.unref?.();
+
+		const cleanup = () => {
+			if (closed) return;
+			closed = true;
+			clearInterval(heartbeat);
+			unsubscribeEvents();
+			if (activeReader) {
+				void activeReader.cancel().catch(() => {});
+				activeReader = null;
+			}
+			attachedHandle = null;
+			if (!res.writableEnded && !res.destroyed) {
+				try { res.end(); } catch { /* ignore */ }
+			}
+		};
+
+		req.on("close", cleanup);
+		res.on("close", cleanup);
+		writeEvent("ready", { chatId });
+		attachRunningTurn();
 		return;
 	}
 

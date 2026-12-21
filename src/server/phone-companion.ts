@@ -55,6 +55,8 @@ import {
 import { graphView } from "./graph.ts";
 import { defaultFlashcardsStorePath, loadFlashcardsScheduler, readRawFlashcardsFile } from "./graph-fsrs.ts";
 import { effectiveSettings, stores } from "./stores.ts";
+import { parseCaptions, type CaptionCue } from "../../plugins/listening/src/vtt.ts";
+import { prewarmListeningClip } from "./listening-audio.ts";
 
 export interface MobileCompanionDueCard {
 	propositionId: string;
@@ -1180,6 +1182,57 @@ function toPendingListening(
 	return out;
 }
 
+const siblingCueCache = new Map<string, { mtimeMs: number; cues: CaptionCue[] }>();
+
+function loadSiblingCuesForRange(audioPath: string, startSec: number, endSec: number): MobileListeningCueItem[] | undefined {
+	if (!audioPath || !Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) return undefined;
+	try {
+		const resolved = path.resolve(/* turbopackIgnore: true */ audioPath);
+		const ext = path.extname(resolved);
+		const base = resolved.slice(0, resolved.length - ext.length);
+		let captionPath: string | null = null;
+		let mtimeMs = 0;
+		for (const subExt of [".vtt", ".srt"]) {
+			const candidate = `${base}${subExt}`;
+			try {
+				const st = fs.statSync(/* turbopackIgnore: true */ candidate);
+				if (st.isFile()) {
+					captionPath = candidate;
+					mtimeMs = st.mtimeMs;
+					break;
+				}
+			} catch {
+				// try next extension
+			}
+		}
+		if (!captionPath) return undefined;
+		let parsedCues: CaptionCue[];
+		const cached = siblingCueCache.get(captionPath);
+		if (cached && cached.mtimeMs === mtimeMs) {
+			parsedCues = cached.cues;
+		} else {
+			parsedCues = parseCaptions(fs.readFileSync(/* turbopackIgnore: true */ captionPath, "utf8"));
+			if (siblingCueCache.size >= 64) {
+				const firstKey = siblingCueCache.keys().next().value;
+				if (firstKey !== undefined) siblingCueCache.delete(firstKey);
+			}
+			siblingCueCache.set(captionPath, { mtimeMs, cues: parsedCues });
+		}
+		const inset = Math.min(0.15, Math.max(0.02, (endSec - startSec) * 0.25));
+		const matched = parsedCues
+			.filter((c) => !c.isTrackHeader && c.endSec > startSec + inset && c.startSec < endSec - inset)
+			.map((c) => ({
+				startSec: c.startSec,
+				endSec: c.endSec,
+				text: c.text,
+				...(c.speaker ? { speaker: c.speaker } : {}),
+			}));
+		return matched.length > 0 ? matched : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 function toListeningResultView(
 	rawPayload: unknown,
 	rawAnswer: unknown,
@@ -1190,7 +1243,7 @@ function toListeningResultView(
 	const mode = asListeningMode(p.mode);
 	if (!mode || typeof p.audioPath !== "string" || typeof p.trackTitle !== "string" || typeof p.transcript !== "string") return undefined;
 	if (typeof p.startSec !== "number" || typeof p.endSec !== "number") return undefined;
-	const cues = Array.isArray(p.cues)
+	const rawCues = Array.isArray(p.cues)
 		? p.cues
 			.filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object" && !Array.isArray(c)))
 			.filter((c) => typeof c.startSec === "number" && typeof c.endSec === "number" && typeof c.text === "string")
@@ -1201,6 +1254,9 @@ function toListeningResultView(
 				...(typeof c.speaker === "string" && c.speaker.trim() ? { speaker: c.speaker.trim() } : {}),
 			}))
 		: undefined;
+	const cues = rawCues && rawCues.length > 0
+		? rawCues
+		: loadSiblingCuesForRange(p.audioPath, p.startSec, p.endSec);
 	const gradeObj = outcome && "result" in outcome && outcome.result && typeof outcome.result === "object" && !Array.isArray(outcome.result)
 		? (outcome.result as Record<string, unknown>)
 		: null;
@@ -1347,6 +1403,14 @@ function buildSessionDetail(
 		);
 	} else if (dangling) {
 		pendingQuestion = parsePendingQuestion(dangling)?.pending ?? null;
+	}
+
+	if (pendingListening && !opts.chatsDir) {
+		void prewarmListeningClip(
+			pendingListening.audioPath,
+			Math.max(0, pendingListening.startSec - 0.4),
+			pendingListening.endSec + 0.5,
+		);
 	}
 
 	if (!pendingListening) {
@@ -1540,8 +1604,6 @@ export async function appendMobileCompanionSessionNoteOrReply(
 						if (res.ok) {
 							triggeredAiTurn = true;
 							void res.arrayBuffer().catch(() => {});
-							// Give the streaming turn a brief beat so initial state & turn liveness settle.
-							await new Promise((resolve) => setTimeout(resolve, 120));
 						} else if (hasListeningSubmission || hasNextProblem) {
 							let errMsg = hasNextProblem
 								? `Could not advance to next problem (HTTP ${res.status}).`
@@ -1711,7 +1773,6 @@ export async function startMobileCompanionSession(
 		if (res.ok) {
 			triggeredAiTurn = true;
 			void res.arrayBuffer().catch(() => {});
-			await new Promise((resolve) => setTimeout(resolve, 120));
 		}
 	} catch {
 		const existing = stores.chatStore.getChat(created.id)?.messages ?? [];

@@ -9,7 +9,7 @@ import type {
   PluginQuestionEditorKey,
 } from "learnharness-plugin-api";
 import { createListeningAudioPlayer } from "./audio-player.ts";
-import { isListeningAnswerReady, type ListeningAnswer, type ListeningPayload } from "./contract.ts";
+import { isListeningAnswerReady, type ListeningAnswer, type ListeningCueItem, type ListeningPayload } from "./contract.ts";
 import { makeFirstLetterHint, type ListeningGradeResult } from "./grader.ts";
 import { formatTimestamp } from "./vtt.ts";
 
@@ -96,6 +96,7 @@ function createEditorImpl(
     trackTitle: payload.trackTitle,
     startSec: payload.startSec,
     endSec: payload.endSec,
+    preloadActive: true,
     signal,
     onTelemetry(telemetry) {
       currentAnswer = {
@@ -357,6 +358,7 @@ export function mountListeningAnsweredView(
     payload: ListeningPayload;
     answer: ListeningAnswer;
     outcome?: RecordedOutcome;
+    loadCues?: (args: { audioPath: string; startSec: number; endSec: number }) => Promise<ListeningCueItem[]>;
     signal: AbortSignal;
   },
 ): () => void {
@@ -528,8 +530,8 @@ export function mountListeningAnsweredView(
   summary.textContent = "Lời thoại gốc (bấm vào từng câu để nghe lại)";
   transcriptBox.append(summary);
 
-  const cues = options.payload.cues;
-  if (Array.isArray(cues) && cues.length > 0) {
+  const renderCueList = (cues: readonly ListeningCueItem[]): HTMLElement => {
+    cueRows.length = 0;
     const cueList = doc.createElement("div");
     cueList.className = "lh-listening-cue-list";
     for (const cue of cues) {
@@ -554,17 +556,34 @@ export function mountListeningAnsweredView(
       cueRows.push({ el: btn, startSec: cue.startSec, endSec: cue.endSec });
       cueList.append(btn);
     }
-    transcriptBox.append(cueList);
+    return cueList;
+  };
+
+  let disposed = false;
+  const cues = options.payload.cues;
+  if (Array.isArray(cues) && cues.length > 0) {
+    transcriptBox.append(renderCueList(cues));
   } else {
     const p = doc.createElement("p");
     p.className = "lh-listening-transcript__plain";
     p.textContent = options.payload.transcript;
     transcriptBox.append(p);
+    if (options.loadCues) {
+      void options.loadCues({
+        audioPath: options.payload.audioPath,
+        startSec: options.payload.startSec,
+        endSec: options.payload.endSec,
+      }).then((loaded) => {
+        if (disposed || options.signal.aborted || !Array.isArray(loaded) || loaded.length === 0) return;
+        p.replaceWith(renderCueList(loaded));
+      }).catch(() => {});
+    }
   }
   root.append(transcriptBox);
   container.append(root);
 
   return () => {
+    disposed = true;
     mdHandle?.dispose();
     player.dispose();
     root.remove();

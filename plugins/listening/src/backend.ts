@@ -6,6 +6,7 @@ import {
   questionDefinition,
   teacherInstructions,
   type ListeningAnswer,
+  type ListeningCueItem,
   type ListeningPayload,
 } from "./contract.ts";
 import { gradeListeningAnswer, type ListeningGradeResult } from "./grader.ts";
@@ -91,12 +92,12 @@ function createListeningAgentTools(dataDirectory: string): ListeningAgentTool[] 
   const loadTrackTool: ListeningAgentTool = {
     name: "listening_load_track",
     label: "listening_load_track",
-    description: "Load an audio track's exact audioPath, grouped complete sentences/turns with [startSec, endSec] timestamps, and granular cues from its paired .vtt/.srt file. Call this BEFORE posing listening_probe, listening_question, or listening_problem.",
+    description: "Load an audio track's exact audioPath and grouped complete sentences/turns with [startSec, endSec] timestamps from its paired .vtt/.srt file. Call this BEFORE posing listening_probe, listening_question, or listening_problem. Granular cues are omitted by default because the app auto-loads clickable timestamped lines after submission.",
     parameters: {
       type: "object",
       properties: {
         track: { type: "string", minLength: 1, description: "Track file path (.mp3/.vtt/.srt) OR search query like '11-01' or 'Track 11-01'." },
-        includeCues: { type: "boolean", description: "Include granular sub-sentence cues (default true)." },
+        includeCues: { type: "boolean", description: "Include granular sub-sentence cues (default false — rarely needed since the UI auto-loads clickable cues from the caption file)." },
       },
       required: ["track"],
       additionalProperties: false,
@@ -105,7 +106,7 @@ function createListeningAgentTools(dataDirectory: string): ListeningAgentTool[] 
       const params = asRecord(rawParams);
       const trackQuery = asOptionalString(params.track);
       if (!trackQuery) throw new Error("Provide a non-empty track path or query.");
-      const includeCues = params.includeCues !== false;
+      const includeCues = params.includeCues === true;
       const settings = await readListeningSettings(dataDirectory);
       const { track, discoveredRoot } = await loadListeningTrack({
         pathOrQuery: trackQuery,
@@ -295,7 +296,33 @@ export function activate(ctx: PluginBackendContext): () => void {
     return readListeningProgress(ctx.dataDirectory);
   });
 
+  const offGetCues = ctx.handle("get-cues", async (input): Promise<ListeningCueItem[]> => {
+    const params = asRecord(input);
+    const audioPath = asOptionalString(params.audioPath);
+    const startSec = asOptionalNumber(params.startSec);
+    const endSec = asOptionalNumber(params.endSec);
+    if (!audioPath || startSec === undefined || endSec === undefined || endSec <= startSec) {
+      return [];
+    }
+    try {
+      const settings = await readListeningSettings(ctx.dataDirectory);
+      const { track } = await loadListeningTrack({ pathOrQuery: audioPath, libraryDirs: settings.libraryDirs });
+      const inset = Math.min(0.15, Math.max(0.02, (endSec - startSec) * 0.25));
+      return track.cues
+        .filter(c => !c.isTrackHeader && c.endSec > startSec + inset && c.startSec < endSec - inset)
+        .map(c => ({
+          startSec: c.startSec,
+          endSec: c.endSec,
+          text: c.text,
+          ...(c.speaker ? { speaker: c.speaker } : {}),
+        }));
+    } catch {
+      return [];
+    }
+  });
+
   return () => {
+    offGetCues();
     offGetProgress();
     offLoadTrack();
     offSetLibraryDirs();
