@@ -15,6 +15,8 @@ export interface WebShareNamedTunnelSummary {
 export interface WebShareSessionInfo {
 	active: boolean;
 	remoteClient?: boolean;
+	remoteAccount?: { id: string; name: string; emoji: string } | null;
+	passwordLoginActive?: boolean;
 	sessionId?: string;
 	token?: string;
 	port?: number;

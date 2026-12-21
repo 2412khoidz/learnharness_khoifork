@@ -54,7 +54,11 @@ const LHR_URL_GLOBAL_RE = /https:\/\/[a-z0-9.-]+\.lhr\.life\b/gi;
 const CF_URL_RE = /https:\/\/[a-z0-9.-]+\.trycloudflare\.com\b/i;
 const CF_RATE_LIMIT_RE = /\b429\b|too many requests|tunnelstore request failed/i;
 
-export type NamedTunnelProvider = () => { url: string } | null;
+export type NamedTunnelProvider = () => {
+	url: string;
+	status?: "idle" | "starting" | "reconnecting" | "ready" | "error";
+	passwordLoginActive?: boolean;
+} | null;
 
 let cfQuickRateLimitedUntil = 0;
 let cfQuickDegradedUntil = 0;
@@ -874,6 +878,67 @@ export function handleActivePhoneCompanionRequest(req: http.IncomingMessage, res
 	return true;
 }
 
+const AUTH_MOBILE_SESSION_KEY = Symbol.for("learnharness.authMobileSession");
+
+function getOrCreateAuthMobileSession(): InternalPhoneSession {
+	const active = getActiveSession();
+	if (active && !active.closed && active.expiresAt > Date.now()) {
+		return active;
+	}
+	const store = globalThis as Record<symbol, unknown>;
+	let virtual = store[AUTH_MOBILE_SESSION_KEY] as InternalPhoneSession | undefined;
+	if (!virtual) {
+		virtual = {
+			id: "auth-mobile",
+			token: "auth-mobile",
+			tokenBuf: Buffer.from("auth-mobile", "utf8"),
+			port: 0,
+			addresses: [],
+			defaultAddress: null,
+			expiresAt: Date.now() + SESSION_TTL_MS,
+			uploads: [],
+			server: null as unknown as http.Server,
+			timer: null,
+			closed: false,
+			tunnelStatus: "off",
+			tunnelUrl: null,
+			tunnelError: null,
+			tunnelHandle: null,
+			usesStandbyTunnel: false,
+			usesNamedTunnel: false,
+		};
+		store[AUTH_MOBILE_SESSION_KEY] = virtual;
+	}
+	virtual.expiresAt = Date.now() + SESSION_TTL_MS;
+	return virtual;
+}
+
+/** Route an already-authenticated `/mobile` Web Share request directly into Mobile Companion (no `/p/<token>` needed). */
+export function handleAuthenticatedMobileCompanionRequest(
+	req: http.IncomingMessage,
+	res: http.ServerResponse,
+	accountBadge?: { name: string; emoji: string } | null,
+): void {
+	let url: URL;
+	try {
+		url = new URL(req.url ?? "/mobile", "http://127.0.0.1");
+	} catch {
+		sendJson(res, 400, { error: "Bad request URL" });
+		return;
+	}
+	const segments = url.pathname.split("/").filter(Boolean);
+	if (segments[0] !== "mobile") {
+		res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+		res.end("Not found");
+		return;
+	}
+	const session = getOrCreateAuthMobileSession();
+	dispatchPhoneCompanionRoutes(session, req, res, url, segments.slice(1), "/mobile", {
+		accountBadge: accountBadge ?? null,
+		logoutUrl: "/__auth/logout",
+	});
+}
+
 function getStandbyTunnel(): StandbyTunnelState {
 	const store = globalThis as Record<symbol, unknown>;
 	let state = store[STANDBY_TUNNEL_KEY] as StandbyTunnelState | undefined;
@@ -1292,6 +1357,7 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown, req?:
 
 function touchExpiry(session: InternalPhoneSession): void {
 	session.expiresAt = Date.now() + SESSION_TTL_MS;
+	if (session.id === "auth-mobile") return;
 	if (session.timer) clearTimeout(session.timer);
 	session.timer = setTimeout(() => {
 		void closeSession(session);
@@ -1343,9 +1409,25 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 		res.end("Invalid or expired upload link.");
 		return;
 	}
+	dispatchPhoneCompanionRoutes(session, req, res, url, segments.slice(2), `/p/${encodeURIComponent(session.token)}`);
+}
+
+function dispatchPhoneCompanionRoutes(
+	session: InternalPhoneSession,
+	req: http.IncomingMessage,
+	res: http.ServerResponse,
+	url: URL,
+	subSegments: string[],
+	basePath: string,
+	uiMeta?: { accountBadge?: { name: string; emoji: string } | null; logoutUrl?: string | null },
+): void {
+	const segments = ["p", "_tok", ...subSegments];
+	const touchIfReal = () => {
+		if (session.id !== "auth-mobile") touchExpiry(session);
+	};
 
 	if (req.method === "GET" && segments.length === 2) {
-		touchExpiry(session);
+		touchIfReal();
 		let initialState: unknown = null;
 		try {
 			initialState = getMobileCompanionState({
@@ -1357,7 +1439,11 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 		} catch {
 			// Fall back cleanly to client-side /companion fetch if local preload fails.
 		}
-		const html = buildMobileHtml(`/p/${encodeURIComponent(session.token)}/upload`, { initialState });
+		const html = buildMobileHtml(`${basePath}/upload`, {
+			initialState,
+			accountBadge: uiMeta?.accountBadge,
+			logoutUrl: uiMeta?.logoutUrl,
+		});
 		sendCompressedPayload(
 			req,
 			res,
@@ -2033,6 +2119,7 @@ export interface CreatePhoneSessionOptions {
 }
 
 function toPhoneSessionInfo(session: InternalPhoneSession): PhoneUploadSessionInfo {
+	const named = namedTunnelProvider?.() ?? null;
 	return {
 		sessionId: session.id,
 		token: session.token,
@@ -2043,6 +2130,13 @@ function toPhoneSessionInfo(session: InternalPhoneSession): PhoneUploadSessionIn
 		tunnelStatus: session.tunnelStatus,
 		tunnelUrl: session.tunnelUrl,
 		tunnelError: session.tunnelError,
+		...(named
+			? {
+				namedTunnelUrl: named.url,
+				namedTunnelStatus: named.status ?? "ready",
+				passwordLoginActive: Boolean(named.passwordLoginActive),
+			}
+			: {}),
 	};
 }
 
@@ -2056,11 +2150,19 @@ async function attachSessionToStandbyTunnel(
 	},
 ): Promise<void> {
 	const named = namedTunnelProvider?.() ?? null;
-	if (named) {
+	if (named && (named.status ?? "ready") === "ready") {
 		session.usesNamedTunnel = true;
 		session.usesStandbyTunnel = false;
 		session.tunnelStatus = "ready";
 		session.tunnelUrl = named.url;
+		session.tunnelError = null;
+		return;
+	}
+	if (named && (named.status === "starting" || named.status === "reconnecting")) {
+		session.usesNamedTunnel = true;
+		session.usesStandbyTunnel = false;
+		session.tunnelStatus = "starting";
+		session.tunnelUrl = null;
 		session.tunnelError = null;
 		return;
 	}
@@ -2235,11 +2337,16 @@ export function pollPhoneUploadSession(sessionId: string, since = 0): PhoneUploa
 			tunnelError: null,
 		};
 	}
-	if (session.usesNamedTunnel) {
-		const named = namedTunnelProvider?.() ?? null;
-		if (named) {
+	const named = namedTunnelProvider?.() ?? null;
+	if (session.usesNamedTunnel || (named && (named.status ?? "ready") === "ready")) {
+		if (named && (named.status ?? "ready") === "ready") {
+			session.usesNamedTunnel = true;
 			session.tunnelStatus = "ready";
 			session.tunnelUrl = named.url;
+			session.tunnelError = null;
+		} else if (named && (named.status === "starting" || named.status === "reconnecting")) {
+			session.tunnelStatus = "starting";
+			session.tunnelUrl = null;
 			session.tunnelError = null;
 		} else {
 			session.tunnelStatus = "error";
@@ -2275,6 +2382,13 @@ export function pollPhoneUploadSession(sessionId: string, since = 0): PhoneUploa
 		tunnelStatus: session.tunnelStatus,
 		tunnelUrl: session.tunnelUrl,
 		tunnelError: session.tunnelError,
+		...(named
+			? {
+				namedTunnelUrl: named.url,
+				namedTunnelStatus: named.status ?? "ready",
+				passwordLoginActive: Boolean(named.passwordLoginActive),
+			}
+			: {}),
 	};
 }
 

@@ -43,12 +43,25 @@ interface WebSharePostBody {
 	namedTunnelPort?: unknown;
 }
 
+function readRemoteAccount(request: Request): { id: string; name: string; emoji: string } | null {
+	const id = request.headers.get("x-lh-web-share-account-id");
+	if (!id) return null;
+	const rawName = request.headers.get("x-lh-web-share-account-name") ?? id;
+	const rawEmoji = request.headers.get("x-lh-web-share-account-emoji") ?? "";
+	let name = rawName;
+	let emoji = rawEmoji;
+	try { name = decodeURIComponent(rawName); } catch { /* keep raw */ }
+	try { emoji = decodeURIComponent(rawEmoji); } catch { /* keep raw */ }
+	return { id, name, emoji };
+}
+
 export async function GET(request: Request) {
 	if (isRemoteClient(request)) {
 		return NextResponse.json(
 			{
 				active: false,
 				remoteClient: true,
+				remoteAccount: readRemoteAccount(request),
 				lowBandwidth: isLowBandwidthRemoteClient(request),
 				tunnelStatus: "idle",
 				tunnelUrl: null,

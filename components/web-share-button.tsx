@@ -6,10 +6,13 @@ import {
 	CopyIcon,
 	GaugeIcon,
 	GlobeIcon,
+	KeyRoundIcon,
+	LogOutIcon,
 	PowerIcon,
 	RefreshCwIcon,
 	Settings2Icon,
 	ShieldCheckIcon,
+	SmartphoneIcon,
 	WifiIcon,
 	XIcon,
 } from "lucide-react";
@@ -22,23 +25,28 @@ import {
 	type WebShareTunnelMode,
 } from "@/src/core";
 import { HostDialog } from "@/components/host-dialog";
+import { useSettingsDialog } from "@/components/settings/settings-dialog-context";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/hint";
 
 const POLL_MS = 1_800;
+let globalNamedAutoStartTriggered = false;
 
 type ShareTab = "quick" | "named" | "lan";
 
 /** Host-side trigger & QR/link dialog for sharing the full ChronoHarness web app. */
 export function WebShareButton({ variant = "header" }: { variant?: "header" | "footer" } = {}) {
+	const settingsDialog = useSettingsDialog();
 	const [open, setOpen] = useState(false);
 	const [remoteClient, setRemoteClient] = useState(false);
+	const [remoteAccount, setRemoteAccount] = useState<{ id: string; name: string; emoji: string } | null>(null);
 	const [info, setInfo] = useState<WebShareSessionInfo | null>(null);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState("");
 	const [activeTab, setActiveTab] = useState<ShareTab>("quick");
 	const [selectedAddress, setSelectedAddress] = useState("");
 	const [copied, setCopied] = useState(false);
+	const [copiedTarget, setCopiedTarget] = useState<string | null>(null);
 	const [lowBandwidth, setLowBandwidth] = useState(true);
 	const [namedPublicUrl, setNamedPublicUrl] = useState("");
 	const [namedTokenInput, setNamedTokenInput] = useState("");
@@ -49,6 +57,7 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 	const applyInfo = useCallback((next: WebShareSessionInfo) => {
 		if (next.remoteClient) {
 			setRemoteClient(true);
+			setRemoteAccount(next.remoteAccount ?? null);
 			return;
 		}
 		setInfo(next);
@@ -64,13 +73,35 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 		}
 	}, []);
 
-	// Probe host vs remote client once on mount so the shared browser never sees host controls.
+	// Probe host vs remote client once on mount; auto-connect saved Named Tunnel in background so
+	// study.khoivahaanh.dev is already online without needing to click Share every launch.
 	useEffect(() => {
 		let cancelled = false;
 		void fetch("/api/web-share", { cache: "no-store" })
 			.then(async (res) => (res.ok ? ((await res.json()) as WebShareSessionInfo) : null))
 			.then((data) => {
-				if (!cancelled && data) applyInfo(data);
+				if (cancelled || !data) return;
+				applyInfo(data);
+				if (
+					!data.remoteClient &&
+					!data.active &&
+					data.tunnelMode === "named" &&
+					data.namedTunnel?.configured &&
+					!globalNamedAutoStartTriggered &&
+					!(typeof process === "object" && process.env?.NODE_ENV === "test")
+				) {
+					globalNamedAutoStartTriggered = true;
+					void fetch("/api/web-share", {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({ action: "start", tunnelMode: "named" }),
+					})
+						.then(async (r) => (r.ok ? ((await r.json()) as WebShareSessionInfo) : null))
+						.then((started) => {
+							if (!cancelled && started) applyInfo(started);
+						})
+						.catch(() => {});
+				}
 			})
 			.catch(() => {
 				// Ignore in standalone render tests without an API server.
@@ -246,11 +277,20 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 		hasLan && selectedAddress && info?.port && info?.token
 			? buildWebShareLanUrl(selectedAddress, info.port, info.token)
 			: info?.lanShareUrl ?? null;
-	const tunnelReadyUrl = info?.tunnelStatus === "ready" && info.shareUrl ? info.shareUrl : null;
+	const namedDirectUrl = info?.namedTunnel?.publicUrl?.replace(/\/+$/, "") ?? null;
+	const passwordLoginActive = Boolean(info?.passwordLoginActive);
+	const tunnelReadyUrl =
+		activeTab === "named" && passwordLoginActive && namedDirectUrl
+			? namedDirectUrl
+			: info?.tunnelStatus === "ready" && info.shareUrl
+				? info.shareUrl
+				: null;
 	const activeSessionMatchesTab =
 		activeTab === "lan"
 			? Boolean(lanUrl)
-			: Boolean(info?.active && (info.tunnelMode ?? "quick") === activeTab && tunnelReadyUrl);
+			: activeTab === "named" && passwordLoginActive && Boolean(namedDirectUrl && info?.namedTunnel?.configured)
+				? true
+				: Boolean(info?.active && (info.tunnelMode ?? "quick") === activeTab && tunnelReadyUrl);
 	const activeUrl = activeTab === "lan" ? lanUrl : activeSessionMatchesTab ? tunnelReadyUrl : null;
 
 	const qr = useMemo(() => {
@@ -259,7 +299,19 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 		return { size: matrix.size, path: qrSvgPath(matrix) };
 	}, [activeUrl]);
 
-	if (remoteClient) return null;
+	if (remoteClient) {
+		if (!remoteAccount) return null;
+		return (
+			<a
+				href="/__auth/logout"
+				title="Đăng xuất khỏi thiết bị này"
+				className="lh-no-drag inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+			>
+				<span>{remoteAccount.emoji} {remoteAccount.name}</span>
+				<LogOutIcon className="size-3 shrink-0" aria-hidden />
+			</a>
+		);
+	}
 
 	const expiryLabel = info?.expiresAt
 		? new Date(info.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
@@ -426,6 +478,40 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 										</Button>
 									)}
 								</div>
+								{activeTab === "named" && passwordLoginActive && namedDirectUrl && (
+									<div className="flex w-full items-center justify-between gap-1.5 rounded-lg border border-border/80 bg-muted/20 px-2.5 py-1.5 text-[11px]">
+										<span className="inline-flex min-w-0 items-center gap-1.5 truncate text-muted-foreground">
+											<SmartphoneIcon className="size-3.5 shrink-0" aria-hidden />
+											<code className="truncate font-mono">{`${namedDirectUrl}/mobile`}</code>
+										</span>
+										<Button
+											type="button"
+											variant="outline"
+											size="xs"
+											onClick={() => {
+												void navigator.clipboard
+													?.writeText(`${namedDirectUrl}/mobile`)
+													.then(() => {
+														setCopiedTarget("mobile");
+														setTimeout(() => setCopiedTarget(null), 1600);
+													})
+													.catch(() => {});
+											}}
+										>
+											{copiedTarget === "mobile" ? (
+												<>
+													<CheckCircle2Icon className="size-3 text-emerald-500" aria-hidden />
+													Copied
+												</>
+											) : (
+												<>
+													<CopyIcon className="size-3" aria-hidden />
+													Mobile
+												</>
+											)}
+										</Button>
+									</div>
+								)}
 							</div>
 						)}
 
@@ -576,15 +662,34 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 							<div className="flex flex-col items-center gap-3">
 								{activeTab === "named" && (
 									<div className="flex w-full items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
-										<span>Fixed Named Tunnel · HTTP/2 · Auto-reconnect</span>
-										<button
-											type="button"
-											onClick={() => setShowNamedConfig(true)}
-											className="inline-flex items-center gap-1 font-medium underline"
-										>
-											<Settings2Icon className="size-3" aria-hidden />
-											Config
-										</button>
+										<span>
+											{info?.tunnelStatus === "starting" || info?.tunnelStatus === "reconnecting"
+												? "Connecting Named Tunnel (HTTP/2)…"
+												: passwordLoginActive
+													? "Fixed Named Tunnel · Đăng nhập 1 lần (30 ngày)"
+													: "Fixed Named Tunnel · HTTP/2 · Auto-reconnect"}
+										</span>
+										<div className="flex items-center gap-2">
+											<button
+												type="button"
+												onClick={() => {
+													setOpen(false);
+													settingsDialog.open("general");
+												}}
+												className="inline-flex items-center gap-1 font-medium underline"
+											>
+												<KeyRoundIcon className="size-3" aria-hidden />
+												Tài khoản
+											</button>
+											<button
+												type="button"
+												onClick={() => setShowNamedConfig(true)}
+												className="inline-flex items-center gap-1 font-medium underline"
+											>
+												<Settings2Icon className="size-3" aria-hidden />
+												Config
+											</button>
+										</div>
 									</div>
 								)}
 
@@ -653,6 +758,40 @@ export function WebShareButton({ variant = "header" }: { variant?: "header" | "f
 												<>
 													<CopyIcon className="size-3" aria-hidden />
 													Copy
+												</>
+											)}
+										</Button>
+									</div>
+								)}
+								{activeTab === "named" && passwordLoginActive && namedDirectUrl && (
+									<div className="flex w-full items-center justify-between gap-1.5 rounded-lg border border-border/80 bg-muted/20 px-2.5 py-1.5 text-[11px]">
+										<span className="inline-flex min-w-0 items-center gap-1.5 truncate text-muted-foreground">
+											<SmartphoneIcon className="size-3.5 shrink-0" aria-hidden />
+											<code className="truncate font-mono">{`${namedDirectUrl}/mobile`}</code>
+										</span>
+										<Button
+											type="button"
+											variant="outline"
+											size="xs"
+											onClick={() => {
+												void navigator.clipboard
+													?.writeText(`${namedDirectUrl}/mobile`)
+													.then(() => {
+														setCopiedTarget("mobile");
+														setTimeout(() => setCopiedTarget(null), 1600);
+													})
+													.catch(() => {});
+											}}
+										>
+											{copiedTarget === "mobile" ? (
+												<>
+													<CheckCircle2Icon className="size-3 text-emerald-500" aria-hidden />
+													Copied
+												</>
+											) : (
+												<>
+													<CopyIcon className="size-3" aria-hidden />
+													Mobile
 												</>
 											)}
 										</Button>

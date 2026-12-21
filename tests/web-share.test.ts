@@ -17,6 +17,13 @@ import {
 	startWebShareSession,
 	WEB_SHARE_COOKIE,
 } from "../src/server/web-share.ts";
+import {
+	getWebShareAuthSummary,
+	resetWebShareAuthRateLimitForTests,
+	revokeWebShareAuthSession,
+	updateWebShareAuthAccount,
+	WEB_AUTH_COOKIE,
+} from "../src/server/web-share-auth.ts";
 
 let upstreamServer: http.Server;
 let upstreamPort = 0;
@@ -516,6 +523,193 @@ it("treats *.ts.net with explicit Tailscale Funnel port as HTTPS for Secure pair
 		assert.ok(setCookie.includes(`${WEB_SHARE_COOKIE}=`));
 		assert.ok(setCookie.includes("Secure"));
 	} finally {
+		await closeWebShareSession();
+	}
+});
+
+it("supports persistent 2-account scrypt login, survives server restart, routes /mobile, enforces revocation and rate limits", async () => {
+	resetWebShareAuthRateLimitForTests();
+	const configFilePath = nextConfigPath();
+	const authFilePath = path.join(tempDir, `web-share-auth-${testConfigCounter}.json`);
+
+	// Configure passwords for Mây and Nắng on disk
+	const configured = updateWebShareAuthAccount(
+		{ accountId: "may", name: "Mây", emoji: "☁️", password: "secret-may-2026" },
+		authFilePath,
+	);
+	assert.equal(configured.active, true);
+	updateWebShareAuthAccount(
+		{ accountId: "nang", name: "Nắng", emoji: "☀️", password: "secret-nang-2026" },
+		authFilePath,
+	);
+
+	// Verify passwords are stored as salted scrypt hashes, never plaintext
+	const rawDisk = fs.readFileSync(authFilePath, "utf8");
+	assert.equal(rawDisk.includes("secret-may-2026"), false);
+	assert.match(rawDisk, /scrypt\$/);
+
+	const rawHttpPost = (
+		port: number,
+		reqPath: string,
+		body: string,
+		headers: Record<string, string> = {},
+	): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> =>
+		new Promise((resolve, reject) => {
+			const req = http.request(
+				{
+					agent: false,
+					hostname: "127.0.0.1",
+					port,
+					method: "POST",
+					path: reqPath,
+					headers: {
+						...headers,
+						"content-length": String(Buffer.byteLength(body)),
+						connection: "close",
+					},
+				},
+				(res) => {
+					const chunks: Buffer[] = [];
+					res.on("data", (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+					res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
+				},
+			);
+			req.on("error", reject);
+			req.end(body);
+		});
+
+	const fixedPort = await allocateFreePort();
+	saveWebShareConfig({
+		configFilePath,
+		tunnelMode: "named",
+		namedTunnelPublicUrl: "https://study.khoivahaanh.dev",
+		namedTunnelToken: "eyJ-fake-named-token",
+		namedTunnelPort: fixedPort,
+	});
+	const spawner = (_port: number, cb: { onReady: (u: string) => void }) => {
+		cb.onReady("https://study.khoivahaanh.dev");
+		return { close() {} };
+	};
+
+	await startWebShareSession({
+		targetPort: upstreamPort,
+		configFilePath,
+		authFilePath,
+		tunnelSpawner: spawner,
+	});
+
+	try {
+		// 1. Unauthenticated browser GET / redirects 302 -> /__auth/login; API returns 403 JSON
+		const unauthHome = await rawHttpGet(fixedPort, "/", { accept: "text/html" });
+		assert.equal(unauthHome.status, 302);
+		assert.equal(unauthHome.headers.location, "/__auth/login");
+
+		const unauthMobile = await rawHttpGet(fixedPort, "/mobile", { accept: "text/html" });
+		assert.equal(unauthMobile.status, 302);
+		assert.equal(unauthMobile.headers.location, "/__auth/login?next=%2Fmobile");
+
+		const unauthApi = await rawHttpGet(fixedPort, "/api/echo");
+		assert.equal(unauthApi.status, 403);
+
+		// 2. Login page renders both accounts
+		const loginPage = await rawHttpGet(fixedPort, "/__auth/login");
+		assert.equal(loginPage.status, 200);
+		const loginHtml = loginPage.body.toString("utf8");
+		assert.match(loginHtml, /Mây/);
+		assert.match(loginHtml, /Nắng/);
+		assert.match(loginHtml, /Ghi nhớ thiết bị trong 30 ngày/);
+
+		// 3. Wrong password returns 401
+		const badLogin = await rawHttpPost(
+			fixedPort,
+			"/__auth/login",
+			"accountId=may&password=wrong-pass&rememberDevice=1&next=%2F",
+			{ "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": "198.51.100.10" },
+		);
+		assert.equal(badLogin.status, 401);
+
+		// 4. Valid login sets HttpOnly, SameSite=Lax, Secure, 30-day Max-Age cookie & sanitizes open redirects
+		const goodLogin = await rawHttpPost(
+			fixedPort,
+			"/__auth/login",
+			"accountId=may&password=secret-may-2026&rememberDevice=1&next=%2F%2Fevil.com",
+			{
+				"content-type": "application/x-www-form-urlencoded",
+				"x-forwarded-proto": "https",
+				"user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1",
+				"x-forwarded-for": "198.51.100.10",
+			},
+		);
+		assert.equal(goodLogin.status, 302);
+		assert.equal(goodLogin.headers.location, "/", "open redirect must be sanitized to /");
+		const setCookieRaw = String(goodLogin.headers["set-cookie"] ?? "");
+		assert.match(setCookieRaw, new RegExp(`${WEB_AUTH_COOKIE}=`));
+		assert.match(setCookieRaw, /HttpOnly/i);
+		assert.match(setCookieRaw, /SameSite=Lax/i);
+		assert.match(setCookieRaw, /Secure/i);
+		assert.match(setCookieRaw, /Max-Age=2592000/i);
+		const authCookie = setCookieRaw.split(";")[0]!;
+
+		// Ensure raw token is NOT stored on disk (only SHA-256 hash)
+		const rawTokenVal = authCookie.split("=")[1]!;
+		assert.equal(fs.readFileSync(authFilePath, "utf8").includes(rawTokenVal), false);
+
+		// 5. Authenticated /api/echo strips auth cookie and forwards safe account headers
+		const echoRes = await rawHttpGet(fixedPort, "/api/echo", {
+			cookie: `${authCookie}; theme=light`,
+			"x-lh-web-share-account-id": "spoofed",
+		});
+		assert.equal(echoRes.status, 200);
+		assert.equal(lastUpstreamRequest?.headers["x-lh-web-share-account-id"], "may");
+		assert.equal(decodeURIComponent(String(lastUpstreamRequest?.headers["x-lh-web-share-account-name"])), "Mây");
+		assert.equal(lastUpstreamRequest?.headers.cookie, "theme=light");
+
+		// 6. Authenticated /mobile serves Mobile Companion directly (no /p/<token> required!)
+		const mobileRes = await rawHttpGet(fixedPort, "/mobile", { cookie: authCookie });
+		assert.equal(mobileRes.status, 200);
+		const mobileHtml = mobileRes.body.toString("utf8");
+		assert.match(mobileHtml, /var UPLOAD_URL = "\/mobile\/upload"/);
+		assert.match(mobileHtml, /\/__auth\/logout/);
+
+		// 7. Full Web Share server restart keeps the logged-in device authenticated!
+		await closeWebShareSession();
+		await startWebShareSession({
+			targetPort: upstreamPort,
+			configFilePath,
+			authFilePath,
+			tunnelSpawner: spawner,
+		});
+		const afterRestart = await rawHttpGet(fixedPort, "/api/echo", { cookie: authCookie });
+		assert.equal(afterRestart.status, 200);
+
+		// 8. Device revocation immediately invalidates the cookie
+		const summary = getWebShareAuthSummary(authFilePath);
+		assert.equal(summary.sessions.length, 1);
+		assert.equal(summary.sessions[0]?.deviceLabel, "iPhone · Safari");
+		revokeWebShareAuthSession(summary.sessions[0]!.id, authFilePath);
+
+		const afterRevoke = await rawHttpGet(fixedPort, "/api/echo", { cookie: authCookie });
+		assert.equal(afterRevoke.status, 403);
+
+		// 9. Brute-force lockout after 5 wrong attempts from same IP
+		for (let i = 0; i < 4; i++) {
+			const r = await rawHttpPost(
+				fixedPort,
+				"/__auth/login",
+				"accountId=nang&password=bad-pw",
+				{ "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": "203.0.113.77" },
+			);
+			assert.equal(r.status, 401);
+		}
+		const fifth = await rawHttpPost(
+			fixedPort,
+			"/__auth/login",
+			"accountId=nang&password=bad-pw",
+			{ "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": "203.0.113.77" },
+		);
+		assert.equal(fifth.status, 429);
+	} finally {
+		resetWebShareAuthRateLimitForTests();
 		await closeWebShareSession();
 	}
 });

@@ -27,14 +27,27 @@ import {
 import {
 	defaultPhoneTunnelSpawner,
 	handleActivePhoneCompanionRequest,
+	handleAuthenticatedMobileCompanionRequest,
 	rankLanAddresses,
 	registerNamedTunnelProvider,
 	startCloudflareNamedTunnel,
 	type PhoneTunnelSpawner,
 } from "./phone-upload.ts";
+import {
+	attemptWebShareLogin,
+	buildWebShareLoginHtml,
+	getDefaultWebShareAuthPath,
+	getWebShareAuthSummary,
+	isWebSharePasswordLoginActive,
+	revokeWebShareAuthToken,
+	sanitizeRedirectPath,
+	verifyWebShareAuthToken,
+	WEB_AUTH_COOKIE,
+	type VerifiedWebAuthSession,
+} from "./web-share-auth.ts";
 
 export const WEB_SHARE_TTL_MS = 12 * 60 * 60 * 1000;
-export const WEB_SHARE_NAMED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const WEB_SHARE_NAMED_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const WEB_SHARE_COOKIE = "lh_web_share";
 
 const STATIC_CACHEABLE_ASSET_RE =
@@ -94,6 +107,7 @@ export interface StartWebShareOptions {
 	tunnelMode?: WebShareTunnelMode;
 	lowBandwidth?: boolean;
 	configFilePath?: string;
+	authFilePath?: string;
 	reconnectDelayMs?: number;
 	autoReconnect?: boolean;
 	ttlMs?: number;
@@ -117,6 +131,7 @@ interface InternalWebShareSession {
 	tunnelMode: WebShareTunnelMode;
 	lowBandwidth: boolean;
 	configFilePath: string;
+	authFilePath: string;
 	tunnelSpawner: PhoneTunnelSpawner;
 	tunnelStatus: WebShareTunnelStatus;
 	tunnelUrl: string | null;
@@ -155,11 +170,17 @@ function getGlobalState(): GlobalWebShareState {
 				active &&
 				!active.closed &&
 				active.expiresAt > Date.now() &&
-				active.tunnelMode === "named" &&
-				active.tunnelStatus === "ready" &&
-				active.tunnelUrl
+				active.tunnelMode === "named"
 			) {
-				return { url: active.tunnelUrl };
+				const cfg = loadWebShareConfig(active.configFilePath);
+				const resolvedUrl = active.tunnelUrl ?? cfg.namedTunnelPublicUrl;
+				if (resolvedUrl && (active.tunnelStatus === "ready" || active.tunnelStatus === "starting" || active.tunnelStatus === "reconnecting")) {
+					return {
+						url: resolvedUrl,
+						status: active.tunnelStatus,
+						passwordLoginActive: isWebSharePasswordLoginActive(active.authFilePath),
+					};
+				}
 			}
 			return null;
 		});
@@ -316,12 +337,14 @@ function timingSafeEqualStr(a: string, b: string): boolean {
 
 function parseAndStripShareCookie(cookieHeader: string | undefined): {
 	shareCookie: string | null;
+	authCookie: string | null;
 	strippedHeader: string | undefined;
 } {
 	if (!cookieHeader || !cookieHeader.trim()) {
-		return { shareCookie: null, strippedHeader: undefined };
+		return { shareCookie: null, authCookie: null, strippedHeader: undefined };
 	}
 	let shareCookie: string | null = null;
+	let authCookie: string | null = null;
 	const kept: string[] = [];
 	for (const part of cookieHeader.split(";")) {
 		const trimmed = part.trim();
@@ -339,14 +362,52 @@ function parseAndStripShareCookie(cookieHeader: string | undefined): {
 			} catch {
 				shareCookie = value;
 			}
+		} else if (name === WEB_AUTH_COOKIE) {
+			try {
+				authCookie = decodeURIComponent(value);
+			} catch {
+				authCookie = value;
+			}
 		} else {
 			kept.push(trimmed);
 		}
 	}
 	return {
 		shareCookie,
+		authCookie,
 		strippedHeader: kept.length > 0 ? kept.join("; ") : undefined,
 	};
+}
+
+function buildAuthSetCookieHeader(token: string, maxAgeSec: number | null, isHttps: boolean): string {
+	return [
+		`${WEB_AUTH_COOKIE}=${encodeURIComponent(token)}`,
+		"Path=/",
+		"HttpOnly",
+		"SameSite=Lax",
+		...(typeof maxAgeSec === "number" && maxAgeSec > 0 ? [`Max-Age=${maxAgeSec}`] : []),
+		...(isHttps ? ["Secure"] : []),
+	].join("; ");
+}
+
+function clientIpKey(req: http.IncomingMessage): string {
+	const cfIp = typeof req.headers["cf-connecting-ip"] === "string" ? req.headers["cf-connecting-ip"].trim() : "";
+	if (cfIp) return cfIp;
+	const xff = typeof req.headers["x-forwarded-for"] === "string" ? req.headers["x-forwarded-for"].split(",")[0]?.trim() ?? "" : "";
+	if (xff) return xff;
+	return req.socket?.remoteAddress ?? "unknown";
+}
+
+async function readSmallRequestBody(req: http.IncomingMessage, maxBytes = 8 * 1024): Promise<string> {
+	const chunks: Buffer[] = [];
+	let total = 0;
+	for await (const chunk of req) {
+		const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+		total += buf.length;
+		if (total > maxBytes) throw new Error("Request payload too large");
+		chunks.push(buf);
+	}
+	return Buffer.concat(chunks, total).toString("utf8");
 }
 
 function isHttpsRequest(req: http.IncomingMessage, session?: InternalWebShareSession): boolean {
@@ -433,6 +494,8 @@ function forwardToUpstream(
 	res: http.ServerResponse,
 	parsedUrl: URL,
 	strippedCookieHeader: string | undefined,
+	verifiedAuth?: VerifiedWebAuthSession | null,
+	refreshedAuthCookieHeader?: string | null,
 ) {
 	const clientAcceptEncoding = String(req.headers["accept-encoding"] ?? "");
 	const outHeaders: http.OutgoingHttpHeaders = {};
@@ -443,8 +506,7 @@ function forwardToUpstream(
 			lower === "cookie" ||
 			lower === "accept-encoding" ||
 			lower === "x-learnharness-desktop" ||
-			lower === "x-lh-web-share-remote" ||
-			lower === "x-lh-web-share-lite" ||
+			lower.startsWith("x-lh-web-share-") ||
 			lower === "host"
 		) {
 			continue;
@@ -471,6 +533,11 @@ function forwardToUpstream(
 	if (session.lowBandwidth) {
 		outHeaders["x-lh-web-share-lite"] = "1";
 	}
+	if (verifiedAuth) {
+		outHeaders["x-lh-web-share-account-id"] = verifiedAuth.accountId;
+		outHeaders["x-lh-web-share-account-name"] = encodeURIComponent(verifiedAuth.accountName);
+		outHeaders["x-lh-web-share-account-emoji"] = encodeURIComponent(verifiedAuth.accountEmoji);
+	}
 
 	const upstreamReq = http.request(
 		{
@@ -492,6 +559,16 @@ function forwardToUpstream(
 			}
 			if (typeof resHeaders.location === "string") {
 				resHeaders.location = rewriteRedirectLocation(resHeaders.location, session.targetPort);
+			}
+			if (refreshedAuthCookieHeader) {
+				const existingSetCookie = resHeaders["set-cookie"];
+				if (Array.isArray(existingSetCookie)) {
+					resHeaders["set-cookie"] = [...existingSetCookie, refreshedAuthCookieHeader];
+				} else if (typeof existingSetCookie === "string") {
+					resHeaders["set-cookie"] = [existingSetCookie, refreshedAuthCookieHeader];
+				} else {
+					resHeaders["set-cookie"] = [refreshedAuthCookieHeader];
+				}
 			}
 			const ctStr = headerToString(resHeaders["content-type"]);
 			const isSse = /text\/event-stream/i.test(ctStr);
@@ -631,18 +708,151 @@ function handleProxyRequest(
 		return;
 	}
 
-	if (req.method === "GET" && parsedUrl.pathname === "/__share/logout") {
+	if (
+		(req.method === "GET" || req.method === "POST") &&
+		(parsedUrl.pathname === "/__share/logout" || parsedUrl.pathname === "/__auth/logout")
+	) {
+		const { authCookie } = parseAndStripShareCookie(req.headers.cookie);
+		revokeWebShareAuthToken(authCookie, session.authFilePath);
 		const isHttps = isHttpsRequest(req, session);
-		sendHtml(
-			res,
-			200,
-			"Signed Out",
-			"Your ChronoHarness Web Share browser session has been signed out. Re-open the share link from the host to reconnect.",
-			{
-				"Set-Cookie": `${WEB_SHARE_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isHttps ? "; Secure" : ""}`,
-			},
-		);
+		const secureAttr = isHttps ? "; Secure" : "";
+		const clearCookies = [
+			`${WEB_SHARE_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureAttr}`,
+			`${WEB_AUTH_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureAttr}`,
+		];
+		if (parsedUrl.pathname === "/__auth/logout" && isWebSharePasswordLoginActive(session.authFilePath)) {
+			res.writeHead(302, {
+				Location: "/__auth/login",
+				"Set-Cookie": clearCookies,
+				"Cache-Control": "no-store",
+			});
+			res.end();
+			return;
+		}
+		res.writeHead(200, {
+			"Content-Type": "text/html; charset=utf-8",
+			"Cache-Control": "no-store",
+			"Set-Cookie": clearCookies,
+		});
+		res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>Signed Out</title></head><body style="font-family:sans-serif;background:#f6f3ec;color:#26231d;padding:32px 16px"><div style="max-width:440px;margin:0 auto;background:#fff;border:1px solid #ddd6c9;border-radius:14px;padding:24px"><h1 style="font-size:18px;margin:0 0 8px">Signed Out</h1><p style="font-size:14px;color:#5c564c;margin:0">Your ChronoHarness Web Share browser session has been signed out. Re-open the share link from the host to reconnect.</p></div></body></html>`);
 		return;
+	}
+
+	if (parsedUrl.pathname === "/__auth/login") {
+		const { shareCookie, authCookie } = parseAndStripShareCookie(req.headers.cookie);
+		const alreadyVerified =
+			Boolean(verifyWebShareAuthToken(authCookie, session.authFilePath)) ||
+			Boolean(shareCookie && timingSafeEqualStr(shareCookie, session.cookieSecret));
+
+		if (req.method === "GET") {
+			const nextPath = sanitizeRedirectPath(parsedUrl.searchParams.get("next"));
+			if (alreadyVerified) {
+				res.writeHead(302, { Location: nextPath, "Cache-Control": "no-store" });
+				res.end();
+				return;
+			}
+			const summary = getWebShareAuthSummary(session.authFilePath);
+			if (!summary.active) {
+				sendHtml(
+					res,
+					403,
+					"Authentication Required",
+					"Password login has not been configured yet on the host computer. Open Settings → General on ChronoHarness to set account passwords, or scan the QR Share link.",
+				);
+				return;
+			}
+			const html = buildWebShareLoginHtml({ accounts: summary.accounts, nextPath });
+			res.writeHead(200, {
+				"Content-Type": "text/html; charset=utf-8",
+				"Cache-Control": "no-store",
+			});
+			res.end(html);
+			return;
+		}
+
+		if (req.method === "POST") {
+			void (async () => {
+				try {
+					const rawBody = await readSmallRequestBody(req);
+					const ct = String(req.headers["content-type"] ?? "").toLowerCase();
+					let accountId = "";
+					let password = "";
+					let rememberDevice = true;
+					let nextRaw = "/";
+					const wantsJson = ct.includes("application/json") || String(req.headers.accept ?? "").includes("application/json");
+
+					if (ct.includes("application/json")) {
+						const parsed = JSON.parse(rawBody || "{}") as Record<string, unknown>;
+						accountId = typeof parsed.accountId === "string" ? parsed.accountId : "";
+						password = typeof parsed.password === "string" ? parsed.password : "";
+						rememberDevice = parsed.rememberDevice !== false;
+						nextRaw = typeof parsed.next === "string" ? parsed.next : "/";
+					} else {
+						const form = new URLSearchParams(rawBody);
+						accountId = form.get("accountId") ?? "";
+						password = form.get("password") ?? "";
+						rememberDevice = form.get("rememberDevice") === "1" || form.get("rememberDevice") === "on" || form.get("rememberDevice") === "true";
+						nextRaw = form.get("next") ?? "/";
+					}
+
+					const nextPath = sanitizeRedirectPath(nextRaw);
+					const result = attemptWebShareLogin(
+						{
+							accountId,
+							password,
+							rememberDevice,
+							userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined,
+							clientKey: clientIpKey(req),
+						},
+						session.authFilePath,
+					);
+
+					if (!result.ok || !result.token) {
+						if (wantsJson) {
+							sendJsonError(res, result.status, result.error ?? "Đăng nhập thất bại.");
+							return;
+						}
+						const summary = getWebShareAuthSummary(session.authFilePath);
+						const html = buildWebShareLoginHtml({
+							accounts: summary.accounts,
+							nextPath,
+							selectedAccountId: accountId,
+							errorMessage: result.error ?? "Đăng nhập thất bại.",
+						});
+						res.writeHead(result.status, {
+							"Content-Type": "text/html; charset=utf-8",
+							"Cache-Control": "no-store",
+						});
+						res.end(html);
+						return;
+					}
+
+					const isHttps = isHttpsRequest(req, session);
+					const cookieHeader = buildAuthSetCookieHeader(result.token, result.maxAgeSec ?? null, isHttps);
+					session.lastClientAt = Date.now();
+					if (wantsJson) {
+						const body = JSON.stringify({ ok: true, redirectTo: nextPath, session: result.session });
+						res.writeHead(200, {
+							"Content-Type": "application/json; charset=utf-8",
+							"Content-Length": String(Buffer.byteLength(body)),
+							"Set-Cookie": cookieHeader,
+							"Cache-Control": "no-store",
+						});
+						res.end(body);
+						return;
+					}
+					res.writeHead(302, {
+						Location: nextPath,
+						"Set-Cookie": cookieHeader,
+						"Cache-Control": "no-store",
+					});
+					res.end();
+				} catch {
+					sendJsonError(res, 400, "Yêu cầu đăng nhập không hợp lệ.");
+				}
+			})();
+			return;
+		}
 	}
 
 	if (req.method === "GET" && parsedUrl.pathname.startsWith("/__share/")) {
@@ -677,10 +887,28 @@ function handleProxyRequest(
 		return;
 	}
 
-	const { shareCookie, strippedHeader } = parseAndStripShareCookie(req.headers.cookie);
-	if (!shareCookie || !timingSafeEqualStr(shareCookie, session.cookieSecret)) {
-		if (parsedUrl.pathname.startsWith("/api")) {
+	const { shareCookie, authCookie, strippedHeader } = parseAndStripShareCookie(req.headers.cookie);
+	const verifiedAuth = verifyWebShareAuthToken(authCookie, session.authFilePath);
+	const hasValidShareCookie = Boolean(shareCookie && timingSafeEqualStr(shareCookie, session.cookieSecret));
+	if (!verifiedAuth && !hasValidShareCookie) {
+		const acceptHdr = String(req.headers.accept ?? "").toLowerCase();
+		const isApiOrStream =
+			parsedUrl.pathname.startsWith("/api") ||
+			parsedUrl.pathname.startsWith("/mobile/companion") ||
+			parsedUrl.pathname.startsWith("/mobile/upload") ||
+			parsedUrl.pathname.startsWith("/mobile/voice") ||
+			acceptHdr.includes("text/event-stream") ||
+			(acceptHdr.includes("application/json") && !acceptHdr.includes("text/html"));
+		if (isApiOrStream) {
 			sendJsonError(res, 403, "ChronoHarness Web Share authentication required.");
+		} else if (isWebSharePasswordLoginActive(session.authFilePath)) {
+			const targetNext = `${parsedUrl.pathname}${parsedUrl.search}`;
+			const loginUrl = targetNext && targetNext !== "/" ? `/__auth/login?next=${encodeURIComponent(targetNext)}` : "/__auth/login";
+			res.writeHead(302, {
+				Location: loginUrl,
+				"Cache-Control": "no-store",
+			});
+			res.end();
 		} else {
 			sendHtml(res, 403, "Authentication Required", "Please open the ChronoHarness share link or scan the QR code from the host computer.");
 		}
@@ -688,7 +916,32 @@ function handleProxyRequest(
 	}
 
 	session.lastClientAt = Date.now();
-	forwardToUpstream(session, req, res, parsedUrl, strippedHeader);
+	if (session.tunnelMode === "named" && session.ttlMs >= WEB_SHARE_NAMED_TTL_MS) {
+		session.expiresAt = Date.now() + session.ttlMs;
+	}
+
+	const refreshedAuthCookieHeader =
+		verifiedAuth && verifiedAuth.shouldRefreshCookie && authCookie
+			? buildAuthSetCookieHeader(
+					authCookie,
+					Math.max(60, Math.floor((verifiedAuth.expiresAt - Date.now()) / 1000)),
+					isHttpsRequest(req, session),
+				)
+			: null;
+
+	if (parsedUrl.pathname === "/mobile" || parsedUrl.pathname.startsWith("/mobile/")) {
+		if (refreshedAuthCookieHeader) {
+			res.setHeader("Set-Cookie", refreshedAuthCookieHeader);
+		}
+		handleAuthenticatedMobileCompanionRequest(
+			req,
+			res,
+			verifiedAuth ? { name: verifiedAuth.accountName, emoji: verifiedAuth.accountEmoji } : null,
+		);
+		return;
+	}
+
+	forwardToUpstream(session, req, res, parsedUrl, strippedHeader, verifiedAuth, refreshedAuthCookieHeader);
 }
 
 function listenOnHost(server: http.Server, host: string, desiredPort = 0): Promise<number> {
@@ -757,6 +1010,29 @@ async function bindProxyServer(
 	}
 	server.unref?.();
 	return { server, port };
+}
+
+const MAX_TIMEOUT_MS = 2_000_000_000;
+
+function scheduleSessionExpiry(session: InternalWebShareSession): void {
+	if (session.expiryTimer) {
+		clearTimeout(session.expiryTimer);
+		session.expiryTimer = null;
+	}
+	if (session.closed) return;
+	const remaining = session.expiresAt - Date.now();
+	if (remaining <= 0) {
+		if (getGlobalState().session?.id === session.id) {
+			teardownSync();
+		}
+		return;
+	}
+	const delay = Math.min(remaining, MAX_TIMEOUT_MS);
+	session.expiryTimer = setTimeout(() => {
+		session.expiryTimer = null;
+		scheduleSessionExpiry(session);
+	}, delay);
+	session.expiryTimer.unref?.();
 }
 
 function clearSessionTimers(session: InternalWebShareSession): void {
@@ -882,11 +1158,14 @@ function teardownSync() {
 function toSessionInfo(
 	session: InternalWebShareSession | null,
 	configFilePath = session?.configFilePath ?? getDefaultConfigFilePath(),
+	authFilePath = session?.authFilePath ?? getDefaultWebShareAuthPath(),
 ): WebShareSessionInfo {
 	const summary = getWebShareConfigSummary(configFilePath);
+	const passwordLoginActive = isWebSharePasswordLoginActive(authFilePath);
 	if (!session || session.closed || session.expiresAt <= Date.now()) {
 		return {
 			active: false,
+			passwordLoginActive,
 			tunnelMode: summary.tunnelMode,
 			lowBandwidth: summary.lowBandwidth,
 			namedTunnel: summary.namedTunnel,
@@ -906,6 +1185,7 @@ function toSessionInfo(
 		: lanShareUrl;
 	return {
 		active: true,
+		passwordLoginActive,
 		sessionId: session.id,
 		token: session.pairToken,
 		port: session.port,
@@ -966,6 +1246,9 @@ export async function closeWebShareSession(): Promise<boolean> {
 /** Start (or refresh/reuse) the authenticated Web Share proxy + Quick or Cloudflare Named HTTPS tunnel. */
 export async function startWebShareSession(options: StartWebShareOptions): Promise<WebShareSessionInfo> {
 	const configFilePath = options.configFilePath ?? getDefaultConfigFilePath();
+	const authFilePath =
+		options.authFilePath ??
+		(options.configFilePath ? path.join(path.dirname(options.configFilePath), "web-share-auth.json") : getDefaultWebShareAuthPath());
 	let cfg = loadWebShareConfig(configFilePath);
 	const state = getGlobalState();
 	const existing = state.session;
@@ -1001,6 +1284,7 @@ export async function startWebShareSession(options: StartWebShareOptions): Promi
 			existing.addresses.find((a) => a.recommended)?.address ?? existing.addresses[0]?.address ?? null;
 		existing.lowBandwidth = lowBandwidth;
 		existing.configFilePath = configFilePath;
+		existing.authFilePath = authFilePath;
 		if (options.reconnectDelayMs !== undefined) {
 			existing.reconnectDelayMs = options.reconnectDelayMs;
 		}
@@ -1075,6 +1359,7 @@ export async function startWebShareSession(options: StartWebShareOptions): Promi
 		tunnelMode,
 		lowBandwidth,
 		configFilePath,
+		authFilePath,
 		tunnelSpawner: resolvedSpawner,
 		tunnelStatus: wantTunnel ? "starting" : "idle",
 		tunnelUrl: null,
@@ -1094,12 +1379,7 @@ export async function startWebShareSession(options: StartWebShareOptions): Promi
 	};
 
 	sessionRef.current = session;
-	session.expiryTimer = setTimeout(() => {
-		if (getGlobalState().session?.id === session.id) {
-			teardownSync();
-		}
-	}, ttlMs);
-	session.expiryTimer.unref?.();
+	scheduleSessionExpiry(session);
 
 	state.session = session;
 	if (wantTunnel) {

@@ -295,10 +295,13 @@ function PhoneUploadDialogBody({
 }) {
 	const [session, setSession] = useState<PhoneUploadSessionInfo | null>(null);
 	const [selectedAddress, setSelectedAddress] = useState("");
-	const [connectionMode, setConnectionMode] = useState<"tunnel" | "lan">("tunnel");
+	const [connectionMode, setConnectionMode] = useState<"named" | "tunnel" | "lan">("tunnel");
 	const [tunnelStatus, setTunnelStatus] = useState<PhoneTunnelStatus>("off");
 	const [tunnelUrl, setTunnelUrl] = useState<string | null>(null);
 	const [tunnelError, setTunnelError] = useState<string | null>(null);
+	const [namedTunnelUrl, setNamedTunnelUrl] = useState<string | null>(null);
+	const [namedTunnelStatus, setNamedTunnelStatus] = useState<string | null>(null);
+	const [passwordLoginActive, setPasswordLoginActive] = useState(false);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState("");
 	const [received, setReceived] = useState<PhoneUploadEntry[]>([]);
@@ -337,6 +340,9 @@ function PhoneUploadDialogBody({
 		setTunnelStatus("off");
 		setTunnelUrl(null);
 		setTunnelError(null);
+		setNamedTunnelUrl(null);
+		setNamedTunnelStatus(null);
+		setPasswordLoginActive(false);
 		receivedCountRef.current = 0;
 		const priorSessionId = sessionIdRef.current ?? getActiveCoordinatorSession();
 
@@ -388,7 +394,12 @@ function PhoneUploadDialogBody({
 			setTunnelStatus(info.tunnelStatus ?? "off");
 			setTunnelUrl(info.tunnelUrl ?? null);
 			setTunnelError(info.tunnelError ?? null);
-			if (info.tunnelStatus === "error" && nextLan) {
+			setNamedTunnelUrl(info.namedTunnelUrl ?? null);
+			setNamedTunnelStatus(info.namedTunnelStatus ?? null);
+			setPasswordLoginActive(Boolean(info.passwordLoginActive));
+			if (info.namedTunnelUrl) {
+				setConnectionMode("named");
+			} else if (info.tunnelStatus === "error" && nextLan) {
 				setConnectionMode("lan");
 			}
 		} catch (err) {
@@ -452,6 +463,9 @@ function PhoneUploadDialogBody({
 				if (data.tunnelStatus !== undefined) setTunnelStatus(data.tunnelStatus);
 				if (data.tunnelUrl !== undefined) setTunnelUrl(data.tunnelUrl);
 				if (data.tunnelError !== undefined) setTunnelError(data.tunnelError);
+				if (data.namedTunnelUrl !== undefined) setNamedTunnelUrl(data.namedTunnelUrl);
+				if (data.namedTunnelStatus !== undefined) setNamedTunnelStatus(data.namedTunnelStatus);
+				if (data.passwordLoginActive !== undefined) setPasswordLoginActive(Boolean(data.passwordLoginActive));
 				const latestCursor = getConsumedCursor(sessionId);
 				const freshUploads = data.uploads.filter((item) => item.index >= latestCursor);
 				if (data.uploads.length > 0) recordSessionUploads(sessionId, data.uploads);
@@ -478,20 +492,36 @@ function PhoneUploadDialogBody({
 		};
 	}, [session, editorRef]);
 
-	const tunnelSupported = tunnelStatus !== "off";
+	const hasNamed = Boolean(namedTunnelUrl);
+	const tunnelSupported = tunnelStatus !== "off" || hasNamed;
 	const hasReadyTunnel = tunnelStatus === "ready" && Boolean(tunnelUrl);
 	const hasLan = Boolean(session && selectedAddress);
-	const effectiveMode: "tunnel" | "lan" = tunnelSupported ? (hasLan ? connectionMode : "tunnel") : "lan";
+	const effectiveMode: "named" | "tunnel" | "lan" =
+		connectionMode === "named" && hasNamed
+			? "named"
+			: tunnelSupported
+				? hasLan
+					? (connectionMode === "lan" ? "lan" : hasNamed && !hasReadyTunnel ? "named" : "tunnel")
+					: hasNamed
+						? "named"
+						: "tunnel"
+				: "lan";
+	const useNamed = effectiveMode === "named";
 	const useTunnel = effectiveMode === "tunnel";
 
 	const activeUrl = useMemo(() => {
 		if (!session) return "";
+		if (useNamed && namedTunnelUrl) {
+			return passwordLoginActive
+				? `${namedTunnelUrl.replace(/\/+$/, "")}/mobile`
+				: buildPhoneTunnelUploadUrl(namedTunnelUrl, session.token);
+		}
 		if (useTunnel) {
 			return hasReadyTunnel && tunnelUrl ? buildPhoneTunnelUploadUrl(tunnelUrl, session.token) : "";
 		}
 		if (!selectedAddress) return "";
 		return buildPhoneUploadUrl(selectedAddress, session.port, session.token);
-	}, [session, useTunnel, hasReadyTunnel, tunnelUrl, selectedAddress]);
+	}, [session, useNamed, namedTunnelUrl, passwordLoginActive, useTunnel, hasReadyTunnel, tunnelUrl, selectedAddress]);
 
 	const qr = useMemo(() => {
 		if (!activeUrl) return null;
@@ -565,33 +595,60 @@ function PhoneUploadDialogBody({
 				</div>
 			) : (
 				<div className="flex flex-col items-center gap-3">
-					{tunnelSupported && hasLan && (
+					{(hasNamed || (tunnelSupported && hasLan)) && (
 						<div
 							data-testid="phone-mode-toggle"
 							className="inline-flex w-full rounded-lg border border-border bg-muted/40 p-0.5 text-xs"
 						>
-							<button
-								type="button"
-								data-testid="phone-mode-tunnel"
-								aria-pressed={useTunnel}
-								onClick={() => setConnectionMode("tunnel")}
-								className={`flex-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
-									useTunnel ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
-								}`}
-							>
-								Any network (HTTPS)
-							</button>
-							<button
-								type="button"
-								data-testid="phone-mode-lan"
-								aria-pressed={!useTunnel}
-								onClick={() => setConnectionMode("lan")}
-								className={`flex-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
-									!useTunnel ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
-								}`}
-							>
-								Same Wi-Fi (LAN)
-							</button>
+							{hasNamed && (
+								<button
+									type="button"
+									data-testid="phone-mode-named"
+									aria-pressed={useNamed}
+									onClick={() => setConnectionMode("named")}
+									className={`flex-1 rounded-md px-2 py-1 font-medium transition-colors ${
+										useNamed ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+									}`}
+								>
+									Named Tunnel
+								</button>
+							)}
+							{tunnelSupported && !hasNamed && (
+								<button
+									type="button"
+									data-testid="phone-mode-tunnel"
+									aria-pressed={useTunnel}
+									onClick={() => setConnectionMode("tunnel")}
+									className={`flex-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
+										useTunnel ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+									}`}
+								>
+									Any network (HTTPS)
+								</button>
+							)}
+							{hasLan && (
+								<button
+									type="button"
+									data-testid="phone-mode-lan"
+									aria-pressed={!useTunnel && !useNamed}
+									onClick={() => setConnectionMode("lan")}
+									className={`flex-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
+										!useTunnel && !useNamed ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+									}`}
+								>
+									Same Wi-Fi (LAN)
+								</button>
+							)}
+						</div>
+					)}
+
+					{useNamed && namedTunnelUrl && (
+						<div className="flex w-full items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+							<span>
+								{namedTunnelStatus === "ready"
+									? (passwordLoginActive ? "Named Tunnel · Đăng nhập 1 lần (link cố định)" : "Named Tunnel · Đã kết nối")
+									: "Named Tunnel đang nối trong nền — dùng ngay link cố định bên dưới"}
+							</span>
 						</div>
 					)}
 
@@ -650,7 +707,7 @@ function PhoneUploadDialogBody({
 								</div>
 							</div>
 						)
-					) : !useTunnel && !hasLan ? (
+					) : !useTunnel && !useNamed && !hasLan ? (
 						<div className="flex w-full flex-col gap-2 rounded-xl border border-border/80 bg-muted/40 p-4 text-sm text-muted-foreground">
 							<p>
 								No LAN Wi-Fi or Ethernet IPv4 address was detected on this computer. Connect both devices to the same network, then click Refresh QR.
@@ -679,19 +736,19 @@ function PhoneUploadDialogBody({
 								</div>
 							)}
 
-							{!useTunnel && tunnelStatus === "starting" && (
+							{!useTunnel && !useNamed && tunnelStatus === "starting" && (
 								<p data-testid="phone-tunnel-starting" className="text-center text-[11px] text-muted-foreground">
 									Cross-network link (4G / any Wi-Fi) is opening in the background…
 								</p>
 							)}
 
-							{!useTunnel && tunnelStatus === "error" && (
+							{!useTunnel && !useNamed && tunnelStatus === "error" && (
 								<p data-testid="phone-tunnel-error" className="text-center text-[11px] text-muted-foreground">
 									Cross-network link unavailable{tunnelError ? ` (${tunnelError})` : ""} — using local Wi-Fi.
 								</p>
 							)}
 
-							{session && !useTunnel && session.addresses.length > 1 && (
+							{session && !useTunnel && !useNamed && session.addresses.length > 1 && (
 								<label className="flex w-full items-center gap-2 text-xs text-muted-foreground">
 									<span className="shrink-0">Network IP</span>
 									<select
@@ -851,7 +908,7 @@ function PhoneUploadDialogBody({
 							size="sm"
 							onClick={() => {
 								forceNewRef.current = true;
-								refreshTunnelRef.current = tunnelStatus !== "off";
+								refreshTunnelRef.current = !hasNamed && tunnelStatus !== "off";
 								setReloadNonce((n) => n + 1);
 							}}
 						>

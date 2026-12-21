@@ -69,6 +69,17 @@ function readDesktopThemeTokens(): { mode: "light" | "dark"; vars: Record<string
 
 export interface BuildMobileHtmlOptions {
 	initialState?: unknown;
+	accountBadge?: { name: string; emoji: string } | null;
+	logoutUrl?: string | null;
+}
+
+function escapeMobileHtmlText(raw: string): string {
+	return raw
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;")
+		.replace(/"/g, "&quot;")
+		.replace(/'/g, "&#39;");
 }
 
 function serializeInlineJson(value: unknown): string {
@@ -107,6 +118,13 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
 		`--ink-strong: ${v["--lh-ink-strong"] ?? v["--foreground"] ?? "#1c1914"};`,
 		`--ink-code: ${v["--lh-ink-code"] ?? "#6b543b"};`,
 	].join("\n    ");
+
+	const accountChipHtml =
+		options?.accountBadge && options?.logoutUrl
+			? `<a href="${escapeMobileHtmlText(options.logoutUrl)}" class="status-pill" style="text-decoration:none;color:inherit;margin-right:4px" title="Đăng xuất">${escapeMobileHtmlText(options.accountBadge.emoji)} ${escapeMobileHtmlText(options.accountBadge.name)} · Thoát</a>`
+			: options?.logoutUrl
+				? `<a href="${escapeMobileHtmlText(options.logoutUrl)}" class="status-pill" style="text-decoration:none;color:inherit;margin-right:4px" title="Đăng xuất">Đăng xuất</a>`
+				: "";
 
 	return `<!doctype html>
 <html lang="en" data-mode="${theme.mode}">
@@ -298,7 +316,10 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
         <h1 class="brand">ChronoHarness</h1>
         <div class="brand-sub" id="topbar-sub">Mobile Study Companion</div>
       </div>
-      <span class="status-pill" id="header-badge">Syncing...</span>
+      <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end">
+        ${accountChipHtml}
+        <span class="status-pill" id="header-badge">Syncing...</span>
+      </div>
     </header>
 
     <nav class="tabs" role="tablist">

@@ -33,6 +33,9 @@ export interface PhoneUploadSessionInfo {
 	tunnelStatus?: PhoneTunnelStatus;
 	tunnelUrl?: string | null;
 	tunnelError?: string | null;
+	namedTunnelUrl?: string | null;
+	namedTunnelStatus?: "idle" | "starting" | "reconnecting" | "ready" | "error";
+	passwordLoginActive?: boolean;
 }
 
 export interface PhoneUploadPollResponse {
@@ -43,6 +46,9 @@ export interface PhoneUploadPollResponse {
 	tunnelStatus?: PhoneTunnelStatus;
 	tunnelUrl?: string | null;
 	tunnelError?: string | null;
+	namedTunnelUrl?: string | null;
+	namedTunnelStatus?: "idle" | "starting" | "reconnecting" | "ready" | "error";
+	passwordLoginActive?: boolean;
 }
 
 /** Build the mobile capture URL for a given LAN IPv4 host. */

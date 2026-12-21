@@ -107,6 +107,7 @@ export {
 	createPhoneUploadSession,
 	extractLatestLhrUrl,
 	handleActivePhoneCompanionRequest,
+	handleAuthenticatedMobileCompanionRequest,
 	pollPhoneUploadSession,
 	rankLanAddresses,
 	registerNamedTunnelProvider,
@@ -127,6 +128,21 @@ export {
 	type WebShareConfigPatch,
 	type WebShareConfigSummary,
 } from "./web-share.ts";
+export {
+	attemptWebShareLogin,
+	getWebShareAuthSummary,
+	isWebSharePasswordLoginActive,
+	revokeAllWebShareAuthSessions,
+	revokeWebShareAuthSession,
+	revokeWebShareAuthToken,
+	setWebShareAuthEnabled,
+	updateWebShareAuthAccount,
+	verifyWebShareAuthToken,
+	WEB_AUTH_COOKIE,
+	type PublicAuthAccount,
+	type PublicAuthSession,
+	type WebShareAuthSummary,
+} from "./web-share-auth.ts";
 
 export * from "./recall-review-progress.ts";
 

@@ -2,11 +2,49 @@ import { NextResponse } from "next/server";
 import {
 	closePhoneUploadSession,
 	createPhoneUploadSession,
+	getWebShareConfigSummary,
+	getWebShareStatus,
 	pollPhoneUploadSession,
+	startWebShareSession,
 	warmPhoneUploadTunnel,
 } from "@/src/server";
 
 export const runtime = "nodejs";
+
+function resolveTargetPort(request?: Request): number {
+	const envPort = Number.parseInt(process.env.PORT ?? "", 10);
+	if (Number.isInteger(envPort) && envPort >= 1 && envPort <= 65_535) return envPort;
+	if (request) {
+		try {
+			const url = new URL(request.url);
+			if (url.port) {
+				const parsed = Number.parseInt(url.port, 10);
+				if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65_535) return parsed;
+			}
+			return url.protocol === "https:" ? 443 : 80;
+		} catch {
+			// fallback
+		}
+	}
+	return 3000;
+}
+
+async function ensureNamedTunnelStartedIfConfigured(request?: Request): Promise<void> {
+	if (process.env.NODE_ENV === "test") return;
+	try {
+		const summary = getWebShareConfigSummary();
+		if (summary.tunnelMode !== "named" || !summary.namedTunnel.configured) return;
+		const status = getWebShareStatus();
+		if (status.active && status.tunnelMode === "named" && status.tunnelStatus !== "error") return;
+		await startWebShareSession({
+			targetPort: resolveTargetPort(request),
+			tunnel: true,
+			tunnelMode: "named",
+		});
+	} catch {
+		// Non-fatal; Mobile Companion falls back cleanly to standby Quick Tunnel or Same Wi-Fi.
+	}
+}
 
 export async function POST(request?: Request): Promise<Response> {
 	let warm = false;
@@ -29,10 +67,16 @@ export async function POST(request?: Request): Promise<Response> {
 	try {
 		if (warm) {
 			if (process.env.NODE_ENV !== "test") {
-				void warmPhoneUploadTunnel();
+				const summary = getWebShareConfigSummary();
+				if (summary.tunnelMode === "named" && summary.namedTunnel.configured) {
+					void ensureNamedTunnelStartedIfConfigured(request);
+				} else {
+					void warmPhoneUploadTunnel();
+				}
 			}
 			return NextResponse.json({ ok: true });
 		}
+		await ensureNamedTunnelStartedIfConfigured(request);
 		const session = await createPhoneUploadSession({
 			enableTunnel: process.env.NODE_ENV !== "test",
 			refreshTunnel,
