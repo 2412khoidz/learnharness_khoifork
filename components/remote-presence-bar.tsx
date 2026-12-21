@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BellIcon, BellOffIcon, ExternalLinkIcon, Trash2Icon, XIcon } from "lucide-react";
+import { BellIcon, BellOffIcon, ExternalLinkIcon, EyeIcon, EyeOffIcon, Trash2Icon, XIcon } from "lucide-react";
 import type { PublicPresenceAccount, RemotePresenceSnapshot } from "@/src/core";
 import { HostDialog } from "@/components/host-dialog";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 const HOST_POLL_MS = 10_000;
 const REMOTE_HEARTBEAT_MS = 25_000;
 const NOTIFY_COOLDOWN_MS = 5 * 60_000;
+const HIDDEN_STORAGE_KEY = "lh-remote-presence-hidden";
 
 function formatDuration(ms: number): string {
 	const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -67,6 +68,7 @@ export function RemotePresenceBar() {
 	const [isRemote, setIsRemote] = useState(false);
 	const [snapshot, setSnapshot] = useState<RemotePresenceSnapshot | null>(null);
 	const [open, setOpen] = useState(false);
+	const [hidden, setHidden] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [toast, setToast] = useState<{ text: string; sub: string } | null>(null);
 	const [notifPermission, setNotifPermission] = useState<string>("default");
@@ -79,6 +81,20 @@ export function RemotePresenceBar() {
 	useEffect(() => {
 		if (typeof Notification !== "undefined") {
 			setNotifPermission(Notification.permission);
+		}
+		try {
+			setHidden(localStorage.getItem(HIDDEN_STORAGE_KEY) === "1");
+		} catch {
+			// Ignore unavailable localStorage
+		}
+	}, []);
+
+	const setHiddenPersisted = useCallback((next: boolean) => {
+		setHidden(next);
+		try {
+			localStorage.setItem(HIDDEN_STORAGE_KEY, next ? "1" : "0");
+		} catch {
+			// Ignore unavailable localStorage
 		}
 	}, []);
 
@@ -222,41 +238,70 @@ export function RemotePresenceBar() {
 
 	return (
 		<>
-			<button
-				type="button"
-				data-testid="remote-presence-pill"
-				onClick={() => setOpen(true)}
-				className="mx-3 mb-2 flex w-[calc(100%-1.5rem)] flex-col gap-0.5 rounded-lg border border-border/80 bg-card/60 px-2.5 py-2 text-left transition-colors hover:bg-accent/70"
-			>
-				<div className="flex items-center justify-between gap-2 text-xs">
-					<span className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
-						<span className="relative flex size-2 shrink-0">
-							{primary.status === "active" && (
-								<span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-							)}
-							<span className={`relative inline-flex size-2 rounded-full ${statusDotClass(primary.status)}`} />
-						</span>
-						<span className="truncate">
-							{primary.emoji} {primary.name}
-							{activeCount > 1 ? ` +${activeCount - 1}` : ""}
-						</span>
-					</span>
-					<span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-						{primary.status === "active"
-							? formatDuration(primary.currentStreakMs || primary.todayActiveMs)
-							: primary.todayActiveMs > 0
-								? `${formatDuration(primary.todayActiveMs)} nay`
-								: formatLastSeen(primary.lastSeenAt, snapshot.now)}
-					</span>
+			{hidden ? (
+				<div className="mx-3 mb-1.5 flex items-center justify-end">
+					<button
+						type="button"
+						data-testid="remote-presence-show"
+						aria-label="Hiện theo dõi học tập"
+						title="Hiện lại thẻ theo dõi học tập"
+						onClick={() => setHiddenPersisted(false)}
+						className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-card/50 px-2 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
+					>
+						<span className={`inline-flex size-1.5 rounded-full ${statusDotClass(primary.status)}`} aria-hidden />
+						<EyeIcon className="size-3" aria-hidden />
+						<span>Hiện {primary.name}</span>
+					</button>
 				</div>
-				<div className="truncate text-[11px] text-muted-foreground">
-					{primary.status === "active"
-						? `Đang học: ${primary.chatTitle || primary.activity}`
-						: primary.status === "idle"
-							? `Tạm nghỉ · ${primary.chatTitle || primary.activity}`
-							: `Gần nhất ${formatLastSeen(primary.lastSeenAt, snapshot.now)} · ${primary.chatTitle || primary.activity}`}
+			) : (
+				<div className="mx-3 mb-2 flex items-center gap-1 rounded-lg border border-border/80 bg-card/60 pr-1 transition-colors hover:bg-accent/70">
+					<button
+						type="button"
+						data-testid="remote-presence-pill"
+						onClick={() => setOpen(true)}
+						className="flex min-w-0 flex-1 flex-col gap-0.5 px-2.5 py-2 text-left"
+					>
+						<div className="flex items-center justify-between gap-2 text-xs">
+							<span className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+								<span className="relative flex size-2 shrink-0">
+									{primary.status === "active" && (
+										<span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+									)}
+									<span className={`relative inline-flex size-2 rounded-full ${statusDotClass(primary.status)}`} />
+								</span>
+								<span className="truncate">
+									{primary.emoji} {primary.name}
+									{activeCount > 1 ? ` +${activeCount - 1}` : ""}
+								</span>
+							</span>
+							<span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+								{primary.status === "active"
+									? formatDuration(primary.currentStreakMs || primary.todayActiveMs)
+									: primary.todayActiveMs > 0
+										? `${formatDuration(primary.todayActiveMs)} nay`
+										: formatLastSeen(primary.lastSeenAt, snapshot.now)}
+							</span>
+						</div>
+						<div className="truncate text-[11px] text-muted-foreground">
+							{primary.status === "active"
+								? `Đang học: ${primary.chatTitle || primary.activity}`
+								: primary.status === "idle"
+									? `Tạm nghỉ · ${primary.chatTitle || primary.activity}`
+									: `Gần nhất ${formatLastSeen(primary.lastSeenAt, snapshot.now)} · ${primary.chatTitle || primary.activity}`}
+						</div>
+					</button>
+					<button
+						type="button"
+						data-testid="remote-presence-hide"
+						aria-label="Ẩn theo dõi học tập"
+						title="Ẩn thẻ khỏi sidebar (vẫn giữ thông báo nếu đang bật)"
+						onClick={() => setHiddenPersisted(true)}
+						className="shrink-0 self-start rounded-md p-1.5 text-muted-foreground/70 transition-colors hover:bg-background/70 hover:text-foreground"
+					>
+						<EyeOffIcon className="size-3.5" aria-hidden />
+					</button>
 				</div>
-			</button>
+			)}
 
 			{toast && (
 				<div
@@ -426,18 +471,33 @@ export function RemotePresenceBar() {
 							})}
 						</div>
 
-						<div className="flex items-center justify-between pt-1">
-							<Button
-								type="button"
-								variant="ghost"
-								size="xs"
-								disabled={busy}
-								onClick={() => void postSetting({ action: "clear" })}
-								className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-							>
-								<Trash2Icon className="size-3" aria-hidden />
-								Xoá lịch sử
-							</Button>
+						<div className="flex items-center justify-between gap-2 pt-1">
+							<div className="flex items-center gap-1">
+								<Button
+									type="button"
+									variant="ghost"
+									size="xs"
+									disabled={busy}
+									onClick={() => void postSetting({ action: "clear" })}
+									className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+								>
+									<Trash2Icon className="size-3" aria-hidden />
+									Xoá lịch sử
+								</Button>
+								<Button
+									type="button"
+									variant="ghost"
+									size="xs"
+									onClick={() => {
+										setHiddenPersisted(!hidden);
+										setOpen(false);
+									}}
+									className="text-muted-foreground hover:text-foreground"
+								>
+									{hidden ? <EyeIcon className="size-3" aria-hidden /> : <EyeOffIcon className="size-3" aria-hidden />}
+									{hidden ? "Hiện thẻ" : "Ẩn thẻ"}
+								</Button>
+							</div>
 							<Button type="button" size="sm" onClick={() => setOpen(false)}>
 								Đóng
 							</Button>
