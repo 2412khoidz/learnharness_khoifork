@@ -42,7 +42,7 @@ function formatDayShort(dateKey: string): string {
 
 function statusDotClass(status: PublicPresenceAccount["status"]): string {
 	if (status === "active") return "bg-emerald-500";
-	if (status === "idle") return "bg-amber-500";
+	if (status === "idle") return "bg-warning";
 	return "bg-muted-foreground/40";
 }
 
