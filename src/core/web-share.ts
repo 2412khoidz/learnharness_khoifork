@@ -35,6 +35,43 @@ export interface WebShareSessionInfo {
 	lastClientAt?: number | null;
 }
 
+export type PresenceStatus = "active" | "idle" | "offline";
+export type PresenceSurface = "web" | "mobile" | "qr";
+
+export interface PublicPresenceDay {
+	date: string;
+	activeMs: number;
+}
+
+export interface PublicPresenceSession {
+	title: string;
+	activeMs: number;
+	lastAt: number;
+}
+
+export interface PublicPresenceAccount {
+	accountId: string;
+	name: string;
+	emoji: string;
+	status: PresenceStatus;
+	surface: PresenceSurface;
+	deviceLabel: string;
+	activity: string;
+	chatId: string | null;
+	chatTitle: string | null;
+	lastSeenAt: number;
+	currentStreakMs: number;
+	todayActiveMs: number;
+	recentDays: PublicPresenceDay[];
+	todaySessions: PublicPresenceSession[];
+}
+
+export interface RemotePresenceSnapshot {
+	notifyOnOnline: boolean;
+	now: number;
+	accounts: PublicPresenceAccount[];
+}
+
 /** Normalize and validate a Cloudflare Named Tunnel public HTTPS URL. */
 export function normalizeNamedTunnelPublicUrl(raw: unknown): string | null {
 	if (typeof raw !== "string") return null;

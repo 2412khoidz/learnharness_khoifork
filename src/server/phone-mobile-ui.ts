@@ -1125,6 +1125,7 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     if (name === "cards" || name === "exam") ensureReadingAssetsLoaded(true);
     if (name !== "photo") loadCompanionState(state.hydrated && !state.companionDirty);
     if (name !== "exam") state.companionDirty = false;
+    sendPresence(name);
     if (name === "voice") {
       ensureVoiceLoaded(function () {
         document.dispatchEvent(new CustomEvent("lh-phone-tab", { detail: state.activeTab }));
@@ -2744,6 +2745,7 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
         clearLiveStream();
         renderSessionDetail(detail);
         byId("reader-status").textContent = detail.busy ? "Tutor đang phản hồi (live)..." : "Đã đồng bộ";
+        sendPresence("exam");
         connectSessionEvents(chatId);
       })
       .catch(function (err) {
@@ -3494,11 +3496,35 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     });
   });
 
+  function sendPresence(overrideTab) {
+    try {
+      if (document.visibilityState === "hidden") return;
+      var tab = overrideTab || state.activeTab || "photo";
+      var body = {
+        tab: tab,
+        visible: true,
+        chatId: (tab === "exam" && state.activeSession && state.activeSession.id) ? state.activeSession.id : null,
+        chatTitle: (tab === "exam" && state.activeSession && state.activeSession.title) ? state.activeSession.title : null
+      };
+      fetch(COMPANION_URL + "/presence", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        keepalive: true
+      }).catch(function () {});
+    } catch (e) {}
+  }
+
   if (INITIAL_COMPANION_STATE) {
     applyCompanionState(INITIAL_COMPANION_STATE);
   } else {
     loadCompanionState(false);
   }
+  sendPresence(state.activeTab || "photo");
+  setInterval(function () { sendPresence(); }, 25000);
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState !== "hidden") sendPresence();
+  });
 })();
 </script>
 </body>

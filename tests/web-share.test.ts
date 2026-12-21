@@ -24,6 +24,14 @@ import {
 	updateWebShareAuthAccount,
 	WEB_AUTH_COOKIE,
 } from "../src/server/web-share-auth.ts";
+import {
+	flushRemotePresenceSync,
+	getRemotePresenceSnapshot,
+	recordRemotePresence,
+	resetRemotePresenceCacheForTests,
+	setRemotePresenceNotify,
+} from "../src/server/remote-presence.ts";
+import { GET as getPresenceRoute, POST as postPresenceRoute } from "../app/api/web-share/presence/route.ts";
 
 let upstreamServer: http.Server;
 let upstreamPort = 0;
@@ -710,6 +718,174 @@ it("supports persistent 2-account scrypt login, survives server restart, routes 
 		assert.equal(fifth.status, 429);
 	} finally {
 		resetWebShareAuthRateLimitForTests();
+		await closeWebShareSession();
+	}
+});
+
+it("tracks live accountability presence across Web Share, /mobile, and disk persistence without crediting idle gaps", async () => {
+	const presenceFilePath = path.join(tempDir, `presence-${++testConfigCounter}.json`);
+	resetRemotePresenceCacheForTests(presenceFilePath);
+	const t0 = Date.now() - 20 * 60_000;
+
+	recordRemotePresence({
+		accountId: "may",
+		name: "Mây",
+		emoji: "☁️",
+		surface: "web",
+		userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Firefox/128.0",
+		activity: "Đang học bài",
+		chatId: "chat_123",
+		chatTitle: "Empower A2 Unit 11",
+		now: t0,
+		filePath: presenceFilePath,
+	});
+	// 30s heartbeat -> credited
+	recordRemotePresence({
+		accountId: "may",
+		name: "Mây",
+		emoji: "☁️",
+		surface: "web",
+		activity: "Đang học bài",
+		chatId: "chat_123",
+		chatTitle: "Empower A2 Unit 11",
+		now: t0 + 30_000,
+		filePath: presenceFilePath,
+	});
+	// 10-minute idle gap -> NOT credited, resets streak!
+	recordRemotePresence({
+		accountId: "may",
+		name: "Mây",
+		emoji: "☁️",
+		surface: "mobile",
+		userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) Safari/604.1",
+		activity: "Ôn Flashcards",
+		chatId: null,
+		chatTitle: null,
+		now: t0 + 10 * 60_000 + 30_000,
+		filePath: presenceFilePath,
+	});
+	// 25s later -> credited on mobile
+	recordRemotePresence({
+		accountId: "may",
+		name: "Mây",
+		emoji: "☁️",
+		surface: "mobile",
+		activity: "Ôn Flashcards",
+		now: t0 + 10 * 60_000 + 55_000,
+		filePath: presenceFilePath,
+	});
+	setRemotePresenceNotify(false, presenceFilePath);
+	flushRemotePresenceSync(presenceFilePath);
+
+	// Reload from disk to verify persistence across restarts
+	resetRemotePresenceCacheForTests(presenceFilePath);
+	const activeSnap = getRemotePresenceSnapshot({ filePath: presenceFilePath, now: t0 + 11 * 60_000 });
+	assert.equal(activeSnap.notifyOnOnline, false);
+	assert.equal(activeSnap.accounts.length, 1);
+	const may = activeSnap.accounts[0]!;
+	assert.equal(may.status, "active");
+	assert.equal(may.surface, "mobile");
+	assert.equal(may.deviceLabel, "iPhone · Safari");
+	assert.equal(may.todayActiveMs, 55_000, "only real active gaps (30s + 25s) must be credited");
+	assert.equal(may.currentStreakMs, 25_000);
+	assert.equal(may.recentDays.length, 7);
+	assert.equal(may.todaySessions.length, 2);
+
+	const idleSnap = getRemotePresenceSnapshot({ filePath: presenceFilePath, now: t0 + 13 * 60_000 });
+	assert.equal(idleSnap.accounts[0]?.status, "idle");
+
+	const offlineSnap = getRemotePresenceSnapshot({ filePath: presenceFilePath, now: t0 + 20 * 60_000 });
+	assert.equal(offlineSnap.accounts[0]?.status, "offline");
+
+	// API guard blocks remote clients from reading/mutating host presence dashboard
+	const blockedGet = await getPresenceRoute(
+		new Request("http://localhost/api/web-share/presence", {
+			headers: { "x-lh-web-share-remote": "1" },
+		}),
+	);
+	assert.equal(blockedGet.status, 403);
+	const blockedPost = await postPresenceRoute(
+		new Request("http://localhost/api/web-share/presence", {
+			method: "POST",
+			headers: { "x-lh-web-share-remote": "1", "Content-Type": "application/json" },
+			body: JSON.stringify({ action: "clear" }),
+		}),
+	);
+	assert.equal(blockedPost.status, 403);
+
+	// End-to-end /__auth/presence rejects unauthenticated callers
+	const configFilePath = nextConfigPath();
+	const authFilePath = path.join(tempDir, `web-share-auth-${testConfigCounter}.json`);
+	const fixedPort = await allocateFreePort();
+	saveWebShareConfig({
+		configFilePath,
+		tunnelMode: "named",
+		namedTunnelPublicUrl: "https://study.khoivahaanh.dev",
+		namedTunnelToken: "eyJ-fake-token",
+		namedTunnelPort: fixedPort,
+	});
+	updateWebShareAuthAccount(
+		{ accountId: "may", name: "Mây", emoji: "☁️", password: "pw-presence-123" },
+		authFilePath,
+	);
+	await startWebShareSession({
+		targetPort: upstreamPort,
+		configFilePath,
+		authFilePath,
+		presenceFilePath,
+		tunnelSpawner: (_p, cb) => {
+			cb.onReady("https://study.khoivahaanh.dev");
+			return { close() {} };
+		},
+	});
+	try {
+		const rawHttpPost = (reqPath: string, body: string, headers: Record<string, string> = {}) =>
+			new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
+				const req = http.request(
+					{
+						agent: false,
+						hostname: "127.0.0.1",
+						port: fixedPort,
+						method: "POST",
+						path: reqPath,
+						headers: { ...headers, "content-length": String(Buffer.byteLength(body)), connection: "close" },
+					},
+					(res) => {
+						const chunks: Buffer[] = [];
+						res.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+						res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
+					},
+				);
+				req.on("error", reject);
+				req.end(body);
+			});
+
+		const unauthBeat = await rawHttpPost("/__auth/presence", JSON.stringify({ path: "/" }), {
+			"content-type": "application/json",
+		});
+		assert.equal(unauthBeat.status, 403);
+
+		const login = await rawHttpPost(
+			"/__auth/login",
+			"accountId=may&password=pw-presence-123&rememberDevice=1&next=%2F",
+			{ "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": "198.51.100.55" },
+		);
+		assert.equal(login.status, 302);
+		const cookie = String(login.headers["set-cookie"] ?? "").split(";")[0]!;
+
+		const beat = await rawHttpPost(
+			"/__auth/presence",
+			JSON.stringify({ surface: "web", path: "/oral-exam", visible: true }),
+			{ "content-type": "application/json", cookie },
+		);
+		assert.equal(beat.status, 200);
+
+		const liveSnap = getRemotePresenceSnapshot({ filePath: presenceFilePath });
+		assert.equal(liveSnap.accounts[0]?.status, "active");
+		assert.equal(liveSnap.accounts[0]?.activity, "Ôn vấn đáp");
+	} finally {
+		resetWebShareAuthRateLimitForTests();
+		resetRemotePresenceCacheForTests(presenceFilePath);
 		await closeWebShareSession();
 	}
 });

@@ -34,6 +34,13 @@ import {
 	type PhoneTunnelSpawner,
 } from "./phone-upload.ts";
 import {
+	flushRemotePresenceSync,
+	getDefaultRemotePresencePath,
+	inferWebActivity,
+	recordRemotePresence,
+} from "./remote-presence.ts";
+import { stores } from "./stores.ts";
+import {
 	attemptWebShareLogin,
 	buildWebShareLoginHtml,
 	getDefaultWebShareAuthPath,
@@ -108,6 +115,7 @@ export interface StartWebShareOptions {
 	lowBandwidth?: boolean;
 	configFilePath?: string;
 	authFilePath?: string;
+	presenceFilePath?: string;
 	reconnectDelayMs?: number;
 	autoReconnect?: boolean;
 	ttlMs?: number;
@@ -132,6 +140,7 @@ interface InternalWebShareSession {
 	lowBandwidth: boolean;
 	configFilePath: string;
 	authFilePath: string;
+	presenceFilePath: string;
 	tunnelSpawner: PhoneTunnelSpawner;
 	tunnelStatus: WebShareTunnelStatus;
 	tunnelUrl: string | null;
@@ -666,6 +675,52 @@ function forwardToUpstream(
 	req.pipe(upstreamReq);
 }
 
+function resolveChatTitleSafe(chatId: string | null): string | null {
+	if (!chatId || !/^[A-Za-z0-9_-]+$/.test(chatId)) return null;
+	try {
+		return stores.chatStore?.getChat(chatId)?.title?.trim() || null;
+	} catch {
+		return null;
+	}
+}
+
+const PRESENCE_SKIP_PATH_RE =
+	/^\/(?:_next|fonts|icons|katex|__probe|api\/events|api\/web-share|favicon\.ico)/i;
+const PRESENCE_SKIP_EXT_RE =
+	/\.(?:js|mjs|css|map|woff2?|ttf|otf|png|jpe?g|webp|svg|ico|gif)$/i;
+
+function shouldTrackWebPresence(pathname: string): boolean {
+	if (PRESENCE_SKIP_PATH_RE.test(pathname)) return false;
+	if (PRESENCE_SKIP_EXT_RE.test(pathname)) return false;
+	return true;
+}
+
+function recordProxyPresence(
+	session: InternalWebShareSession,
+	req: http.IncomingMessage,
+	verifiedAuth: VerifiedWebAuthSession | null,
+	surface: "web" | "mobile",
+	activity: string,
+	chatId: string | null,
+	explicitChatTitle?: string | null,
+): void {
+	const accountId = verifiedAuth ? verifiedAuth.accountId : "share-guest";
+	const name = verifiedAuth ? verifiedAuth.accountName : "Khách (QR)";
+	const emoji = verifiedAuth ? verifiedAuth.accountEmoji : "🌐";
+	const chatTitle = explicitChatTitle !== undefined ? explicitChatTitle : resolveChatTitleSafe(chatId);
+	recordRemotePresence({
+		accountId,
+		name,
+		emoji,
+		surface,
+		userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined,
+		activity,
+		chatId,
+		chatTitle,
+		filePath: session.presenceFilePath,
+	});
+}
+
 function handleProxyRequest(
 	session: InternalWebShareSession,
 	req: http.IncomingMessage,
@@ -894,6 +949,7 @@ function handleProxyRequest(
 		const acceptHdr = String(req.headers.accept ?? "").toLowerCase();
 		const isApiOrStream =
 			parsedUrl.pathname.startsWith("/api") ||
+			parsedUrl.pathname === "/__auth/presence" ||
 			parsedUrl.pathname.startsWith("/mobile/companion") ||
 			parsedUrl.pathname.startsWith("/mobile/upload") ||
 			parsedUrl.pathname.startsWith("/mobile/voice") ||
@@ -929,6 +985,34 @@ function handleProxyRequest(
 				)
 			: null;
 
+	if (req.method === "POST" && parsedUrl.pathname === "/__auth/presence") {
+		void (async () => {
+			try {
+				const raw = await readSmallRequestBody(req, 4 * 1024);
+				const body = raw.trim() ? (JSON.parse(raw) as Record<string, unknown>) : {};
+				const visible = body.visible !== false;
+				if (visible) {
+					const pathStr = typeof body.path === "string" ? body.path : "/";
+					const inferred = inferWebActivity(pathStr);
+					const chatId = typeof body.chatId === "string" && body.chatId.trim() ? body.chatId.trim() : inferred.chatId;
+					const surface: "web" | "mobile" = body.surface === "mobile" ? "mobile" : "web";
+					const activity = typeof body.activity === "string" && body.activity.trim() ? body.activity.trim() : inferred.activity;
+					recordProxyPresence(session, req, verifiedAuth, surface, activity, chatId);
+				}
+			} catch {
+				// Ignore malformed heartbeats
+			}
+			const headers: http.OutgoingHttpHeaders = {
+				"Content-Type": "application/json; charset=utf-8",
+				"Cache-Control": "no-store",
+			};
+			if (refreshedAuthCookieHeader) headers["Set-Cookie"] = refreshedAuthCookieHeader;
+			res.writeHead(200, headers);
+			res.end('{"ok":true}');
+		})();
+		return;
+	}
+
 	if (parsedUrl.pathname === "/mobile" || parsedUrl.pathname.startsWith("/mobile/")) {
 		if (refreshedAuthCookieHeader) {
 			res.setHeader("Set-Cookie", refreshedAuthCookieHeader);
@@ -937,8 +1021,19 @@ function handleProxyRequest(
 			req,
 			res,
 			verifiedAuth ? { name: verifiedAuth.accountName, emoji: verifiedAuth.accountEmoji } : null,
+			{
+				accountId: verifiedAuth ? verifiedAuth.accountId : "share-guest",
+				name: verifiedAuth ? verifiedAuth.accountName : "Khách (QR)",
+				emoji: verifiedAuth ? verifiedAuth.accountEmoji : "📱",
+				filePath: session.presenceFilePath,
+			},
 		);
 		return;
+	}
+
+	if (shouldTrackWebPresence(parsedUrl.pathname)) {
+		const inferred = inferWebActivity(parsedUrl.pathname);
+		recordProxyPresence(session, req, verifiedAuth, "web", inferred.activity, inferred.chatId);
 	}
 
 	forwardToUpstream(session, req, res, parsedUrl, strippedHeader, verifiedAuth, refreshedAuthCookieHeader);
@@ -1138,6 +1233,7 @@ function teardownSync() {
 	state.session = null;
 	if (!session) return;
 	session.closed = true;
+	flushRemotePresenceSync(session.presenceFilePath);
 	clearSessionTimers(session);
 	if (session.tunnelHandle) {
 		try {
@@ -1223,6 +1319,7 @@ export async function closeWebShareSession(): Promise<boolean> {
 	state.session = null;
 	if (!session) return false;
 	session.closed = true;
+	flushRemotePresenceSync(session.presenceFilePath);
 	clearSessionTimers(session);
 	if (session.tunnelHandle) {
 		try {
@@ -1249,6 +1346,9 @@ export async function startWebShareSession(options: StartWebShareOptions): Promi
 	const authFilePath =
 		options.authFilePath ??
 		(options.configFilePath ? path.join(path.dirname(options.configFilePath), "web-share-auth.json") : getDefaultWebShareAuthPath());
+	const presenceFilePath =
+		options.presenceFilePath ??
+		(options.configFilePath ? path.join(path.dirname(options.configFilePath), "remote-presence.json") : getDefaultRemotePresencePath());
 	let cfg = loadWebShareConfig(configFilePath);
 	const state = getGlobalState();
 	const existing = state.session;
@@ -1285,6 +1385,7 @@ export async function startWebShareSession(options: StartWebShareOptions): Promi
 		existing.lowBandwidth = lowBandwidth;
 		existing.configFilePath = configFilePath;
 		existing.authFilePath = authFilePath;
+		existing.presenceFilePath = presenceFilePath;
 		if (options.reconnectDelayMs !== undefined) {
 			existing.reconnectDelayMs = options.reconnectDelayMs;
 		}
@@ -1360,6 +1461,7 @@ export async function startWebShareSession(options: StartWebShareOptions): Promi
 		lowBandwidth,
 		configFilePath,
 		authFilePath,
+		presenceFilePath,
 		tunnelSpawner: resolvedSpawner,
 		tunnelStatus: wantTunnel ? "starting" : "idle",
 		tunnelUrl: null,

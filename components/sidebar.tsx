@@ -38,6 +38,7 @@ import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { InteractionLayersProvider, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { StartupMessage, type StartupMessageOffer } from "@/components/startup-message";
 import { WebShareButton } from "@/components/web-share-button";
+import { RemotePresenceBar } from "@/components/remote-presence-bar";
 
 /**
  * Toggleable sidebar — NOT a modal drawer: no backdrop, no focus theft. It
@@ -1018,6 +1019,7 @@ function SessionsSidebar() {
 				</PluginSidebarActions>
 
 				<ExamPrepSidebarCard />
+				<RemotePresenceBar />
 
 				<div className="mx-3 mb-2 flex items-center gap-2">
 					<span className="text-xs uppercase tracking-widest text-muted-foreground/70">Sessions</span>

@@ -143,6 +143,25 @@ export {
 	type PublicAuthSession,
 	type WebShareAuthSummary,
 } from "./web-share-auth.ts";
+export {
+	clearRemotePresenceHistory,
+	flushRemotePresenceSync,
+	getDefaultRemotePresencePath,
+	getRemotePresenceSnapshot,
+	inferMobileTabActivity,
+	inferWebActivity,
+	PRESENCE_ACTIVE_WINDOW_MS,
+	PRESENCE_IDLE_WINDOW_MS,
+	recordRemotePresence,
+	setRemotePresenceNotify,
+	type PresenceBeatInput,
+	type PresenceStatus,
+	type PresenceSurface,
+	type PublicPresenceAccount,
+	type PublicPresenceDay,
+	type PublicPresenceSession,
+	type RemotePresenceSnapshot,
+} from "./remote-presence.ts";
 
 export * from "./recall-review-progress.ts";
 

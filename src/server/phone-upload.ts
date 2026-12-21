@@ -33,6 +33,7 @@ import {
 } from "./phone-companion.ts";
 import { buildMobileHtml, resolveMobileAsset } from "./phone-mobile-ui.ts";
 import { sendCompressedPayload } from "./http-compression.ts";
+import { inferMobileTabActivity, recordRemotePresence } from "./remote-presence.ts";
 import { startTailscaleFunnelTunnel } from "./tailscale-tunnel.ts";
 import { ensureCloudflaredBinary, probeTunnelUrl, waitForTunnelReadiness } from "./tunnel-binary.ts";
 
@@ -913,11 +914,19 @@ function getOrCreateAuthMobileSession(): InternalPhoneSession {
 	return virtual;
 }
 
+export interface MobilePresenceAccountMeta {
+	accountId: string;
+	name: string;
+	emoji: string;
+	filePath?: string;
+}
+
 /** Route an already-authenticated `/mobile` Web Share request directly into Mobile Companion (no `/p/<token>` needed). */
 export function handleAuthenticatedMobileCompanionRequest(
 	req: http.IncomingMessage,
 	res: http.ServerResponse,
 	accountBadge?: { name: string; emoji: string } | null,
+	presenceMeta?: MobilePresenceAccountMeta | null,
 ): void {
 	let url: URL;
 	try {
@@ -936,6 +945,7 @@ export function handleAuthenticatedMobileCompanionRequest(
 	dispatchPhoneCompanionRoutes(session, req, res, url, segments.slice(1), "/mobile", {
 		accountBadge: accountBadge ?? null,
 		logoutUrl: "/__auth/logout",
+		presenceMeta: presenceMeta ?? null,
 	});
 }
 
@@ -1419,15 +1429,35 @@ function dispatchPhoneCompanionRoutes(
 	url: URL,
 	subSegments: string[],
 	basePath: string,
-	uiMeta?: { accountBadge?: { name: string; emoji: string } | null; logoutUrl?: string | null },
+	uiMeta?: {
+		accountBadge?: { name: string; emoji: string } | null;
+		logoutUrl?: string | null;
+		presenceMeta?: MobilePresenceAccountMeta | null;
+	},
 ): void {
 	const segments = ["p", "_tok", ...subSegments];
 	const touchIfReal = () => {
 		if (session.id !== "auth-mobile") touchExpiry(session);
 	};
+	const recordMobilePresence = (activity: string, chatId?: string | null, chatTitle?: string | null) => {
+		if (session.chatsDir) return; // Skip writing presence to real disk during isolated temp-dir tests.
+		const meta = uiMeta?.presenceMeta;
+		recordRemotePresence({
+			accountId: meta?.accountId ?? "qr-companion",
+			name: meta?.name ?? "Mobile (QR)",
+			emoji: meta?.emoji ?? "📱",
+			surface: meta ? "mobile" : "qr",
+			userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined,
+			activity,
+			chatId,
+			chatTitle,
+			filePath: meta?.filePath,
+		});
+	};
 
 	if (req.method === "GET" && segments.length === 2) {
 		touchIfReal();
+		recordMobilePresence("Mobile Companion");
 		let initialState: unknown = null;
 		try {
 			initialState = getMobileCompanionState({
@@ -1562,6 +1592,26 @@ function dispatchPhoneCompanionRoutes(
 		return;
 	}
 
+	if (req.method === "POST" && segments.length === 4 && segments[2] === "companion" && segments[3] === "presence") {
+		void (async () => {
+			try {
+				const bytes = await readRequestBytes(req, 4 * 1024);
+				const body = bytes.length ? (JSON.parse(bytes.toString("utf8")) as Record<string, unknown>) : {};
+				if (body.visible !== false) {
+					const tab = typeof body.tab === "string" ? body.tab : undefined;
+					const chatId = typeof body.chatId === "string" && body.chatId.trim() ? body.chatId.trim() : null;
+					const chatTitle = typeof body.chatTitle === "string" && body.chatTitle.trim() ? body.chatTitle.trim() : null;
+					recordMobilePresence(inferMobileTabActivity(tab), chatId, chatTitle);
+				}
+			} catch {
+				// Ignore malformed heartbeats
+			}
+			touchIfReal();
+			sendJson(res, 200, { ok: true }, req);
+		})();
+		return;
+	}
+
 	if (req.method === "POST" && segments.length === 4 && segments[2] === "companion" && segments[3] === "rate") {
 		void (async () => {
 			let body: {
@@ -1595,6 +1645,7 @@ function dispatchPhoneCompanionRoutes(
 					chatsDir: session.chatsDir,
 				});
 				touchExpiry(session);
+				recordMobilePresence("Ôn Flashcards", null, null);
 				sendJson(res, 200, result, req);
 			} catch (err) {
 				if (err instanceof MobileCompanionError) {
@@ -1920,6 +1971,7 @@ function dispatchPhoneCompanionRoutes(
 					},
 				);
 				touchExpiry(session);
+				recordMobilePresence("Đang học bài", result.session?.id ?? null, result.session?.title ?? null);
 				sendJson(res, 200, result, req);
 			} catch (err) {
 				if (err instanceof MobileCompanionError) {
@@ -1964,6 +2016,7 @@ function dispatchPhoneCompanionRoutes(
 					},
 				);
 				touchExpiry(session);
+				recordMobilePresence("Đang học bài", result.session?.id ?? null, result.session?.title ?? null);
 				sendJson(res, 200, result, req);
 			} catch (err) {
 				if (err instanceof MobileCompanionError) {
@@ -2027,6 +2080,7 @@ function dispatchPhoneCompanionRoutes(
 					chatsDir: session.chatsDir,
 				});
 				touchExpiry(session);
+				recordMobilePresence("Cài đặt Exam Prep", null, null);
 				sendJson(res, 200, result, req);
 			} catch (err) {
 				if (err instanceof AttachmentError) {
@@ -2051,6 +2105,7 @@ function dispatchPhoneCompanionRoutes(
 					chatsDir: session.chatsDir,
 				});
 				touchExpiry(session);
+				recordMobilePresence("Ghi 24h Log", null, null);
 				sendJson(res, 200, result, req);
 			} catch (err) {
 				if (err instanceof AttachmentError) {
