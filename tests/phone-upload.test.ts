@@ -525,10 +525,56 @@ describe("phone upload cross-network tunnel support", () => {
 		assert.equal(spawnCount, 1);
 		assert.equal(closedCount, 0);
 
+		// Virtual/VPN adapter churn (WSL, Tailscale) keeps the live tunnel running.
+		const wifiAWithVirtual: NodeJS.Dict<os.NetworkInterfaceInfo[]> = {
+			...wifiA,
+			"vEthernet (WSL)": [
+				{
+					address: "172.24.128.1",
+					netmask: "255.255.240.0",
+					family: "IPv4",
+					mac: "00:15:5d:00:00:01",
+					internal: false,
+					cidr: "172.24.128.1/20",
+				},
+			],
+			Tailscale: [
+				{
+					address: "100.88.12.34",
+					netmask: "255.255.255.255",
+					family: "IPv4",
+					mac: "00:00:00:00:00:00",
+					internal: false,
+					cidr: "100.88.12.34/32",
+				},
+			],
+		};
+		await warmPhoneUploadTunnel({ interfaces: wifiAWithVirtual, tunnelSpawner: spawner });
+		assert.equal(spawnCount, 1);
+		assert.equal(closedCount, 0);
+
 		// Different Wi-Fi subnet invalidates stale handle and spawns fresh tunnel.
 		await warmPhoneUploadTunnel({ interfaces: wifiB, tunnelSpawner: spawner });
 		assert.equal(spawnCount, 2);
 		assert.equal(closedCount, 1);
+	});
+
+	it("keeps sessions alive for 12 hours and skips redundant warm probes while active", async () => {
+		await stopPhoneUploadTunnel();
+		let spawnCount = 0;
+		const spawner: PhoneTunnelSpawner = (_port, cb) => {
+			spawnCount++;
+			cb.onReady(`https://sticky-${spawnCount}.trycloudflare.com`);
+			return { close() {} };
+		};
+		await warmPhoneUploadTunnel({ tunnelSpawner: spawner });
+		const session = await createPhoneUploadSession({ host: "127.0.0.1", enableTunnel: true });
+		assert.ok(session.expiresAt - Date.now() >= 11.5 * 60 * 60 * 1000, "expected 12h session TTL");
+		await warmPhoneUploadTunnel();
+		assert.equal(spawnCount, 1);
+		assert.equal(pollPhoneUploadSession(session.sessionId, 0).tunnelUrl, "https://sticky-1.trycloudflare.com");
+		await closePhoneUploadSession(session.sessionId);
+		await stopPhoneUploadTunnel();
 	});
 
 	it("extracts latest rotated *.lhr.life URL and ignores localhost.run admin links", () => {

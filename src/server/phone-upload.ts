@@ -36,10 +36,11 @@ import { sendCompressedPayload } from "./http-compression.ts";
 import { startTailscaleFunnelTunnel } from "./tailscale-tunnel.ts";
 import { ensureCloudflaredBinary, probeTunnelUrl, waitForTunnelReadiness } from "./tunnel-binary.ts";
 
-const SESSION_TTL_MS = 60 * 60 * 1000;
-const TUNNEL_IDLE_TTL_MS = 60 * 60 * 1000;
-const STANDBY_HEALTH_RECHECK_MS = 10_000;
-const STANDBY_LHR_RECHECK_MS = 15_000;
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const TUNNEL_IDLE_TTL_MS = 12 * 60 * 60 * 1000;
+const STANDBY_HEALTH_RECHECK_MS = 60_000;
+const STANDBY_LHR_RECHECK_MS = 60_000;
+const STANDBY_PROBE_FAILURE_THRESHOLD = 3;
 const CF_RATE_LIMIT_COOLDOWN_MS = 3 * 60 * 1000;
 const CF_DEGRADED_COOLDOWN_MS = 60 * 1000;
 const CF_PARALLEL_SSH_HEADSTART_MS = 22_000;
@@ -822,7 +823,11 @@ interface InternalPhoneSession {
 }
 
 function formatLanSignature(addresses: LanAddressCandidate[]): string {
-	return addresses.map((a) => `${a.interfaceName}:${a.address}`).join(",");
+	// Track only the primary physical adapter (Wi-Fi/Ethernet) so virtual/VPN NIC churn
+	// (Tailscale, WSL, Hyper-V, VirtualBox) never tears down a live Cloudflare tunnel.
+	const physical = addresses.find((a) => !VIRTUAL_IFACE_RE.test(a.interfaceName));
+	const primary = physical ?? addresses[0];
+	return primary ? `${primary.interfaceName}:${primary.address}` : "";
 }
 
 interface StandbyTunnelState {
@@ -840,6 +845,7 @@ interface StandbyTunnelState {
 	generation: number;
 	exitHookRegistered: boolean;
 	lastVerifiedAt: number;
+	consecutiveProbeFailures: number;
 	usesDefaultSpawner: boolean;
 	everReady: boolean;
 	reconnectAttempts: number;
@@ -887,6 +893,7 @@ function getStandbyTunnel(): StandbyTunnelState {
 			generation: 0,
 			exitHookRegistered: false,
 			lastVerifiedAt: 0,
+			consecutiveProbeFailures: 0,
 			usesDefaultSpawner: false,
 			everReady: false,
 			reconnectAttempts: 0,
@@ -1031,10 +1038,19 @@ async function ensureStandbyTunnel(options?: {
 			const alive = await checker(standby.url, probePath).catch(() => false);
 			if (alive) {
 				standby.lastVerifiedAt = Date.now();
+				standby.consecutiveProbeFailures = 0;
 				resetStandbyIdleTimer(standby);
 				return standby;
 			}
-			// Stale or rotated tunnel died remotely: fall through to close handle and restart cleanly.
+			standby.consecutiveProbeFailures += 1;
+			const failureThreshold = options?.healthCheck ? 1 : STANDBY_PROBE_FAILURE_THRESHOLD;
+			if (standby.consecutiveProbeFailures < failureThreshold) {
+				// Avoid killing a healthy tunnel on a single transient Wi-Fi/edge probe timeout.
+				standby.lastVerifiedAt = Date.now();
+				resetStandbyIdleTimer(standby);
+				return standby;
+			}
+			// Confirmed dead after repeated probe failures: fall through to restart cleanly.
 		}
 	}
 
@@ -1065,6 +1081,7 @@ async function ensureStandbyTunnel(options?: {
 	standby.url = null;
 	standby.error = null;
 	standby.lastVerifiedAt = 0;
+	standby.consecutiveProbeFailures = 0;
 	standby.usesDefaultSpawner = !options?.tunnelSpawner;
 	standby.lanSignature = lanSignature;
 	syncStandbyToActiveSession(standby);
@@ -1082,6 +1099,7 @@ async function ensureStandbyTunnel(options?: {
 				standby.url = url;
 				standby.error = null;
 				standby.lastVerifiedAt = Date.now();
+				standby.consecutiveProbeFailures = 0;
 				syncStandbyToActiveSession(standby);
 			},
 			onError: (message) => {
@@ -1164,6 +1182,19 @@ export async function warmPhoneUploadTunnel(options?: {
 	autoReconnect?: boolean;
 }): Promise<void> {
 	try {
+		const active = getActiveSession();
+		if (
+			!options?.refresh &&
+			!options?.tunnelSpawner &&
+			!options?.healthCheck &&
+			!options?.interfaces &&
+			active &&
+			!active.closed &&
+			active.expiresAt > Date.now() &&
+			(active.usesNamedTunnel || (active.usesStandbyTunnel && (active.tunnelStatus === "ready" || active.tunnelStatus === "starting")))
+		) {
+			return;
+		}
 		await ensureStandbyTunnel({
 			forceRestart: options?.refresh,
 			tunnelSpawner: options?.tunnelSpawner,
@@ -1202,6 +1233,7 @@ export async function stopPhoneUploadTunnel(): Promise<void> {
 	standby.error = null;
 	standby.lanSignature = null;
 	standby.lastVerifiedAt = 0;
+	standby.consecutiveProbeFailures = 0;
 	standby.usesDefaultSpawner = false;
 	standby.everReady = false;
 	standby.reconnectAttempts = 0;
@@ -1558,6 +1590,8 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 			return;
 		}
 		res.socket?.setNoDelay?.(true);
+		res.socket?.setTimeout?.(0);
+		res.setTimeout?.(0);
 		res.writeHead(200, {
 			"Content-Type": "text/event-stream; charset=utf-8",
 			"Cache-Control": "no-cache, no-transform",
@@ -1707,6 +1741,7 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 				return;
 			}
 			try {
+				touchExpiry(session);
 				res.write(": ping\n\n");
 			} catch {
 				cleanup();

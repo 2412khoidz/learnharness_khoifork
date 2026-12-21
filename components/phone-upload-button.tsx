@@ -41,6 +41,8 @@ const coordinator: PhoneCoordinator = {
 	listeners: new Set(),
 };
 
+let globalPrewarmRequested = false;
+
 function notifyCoordinator(): void {
 	for (const listener of coordinator.listeners) listener();
 }
@@ -126,6 +128,7 @@ export function resetPhoneUploadCoordinatorForTests(): void {
 	coordinator.historyBySession.clear();
 	coordinator.inFlightSessions.clear();
 	coordinator.backfilledSessions.clear();
+	globalPrewarmRequested = false;
 	writeStorage(ACTIVE_SESSION_STORAGE_KEY, null);
 	notifyCoordinator();
 }
@@ -176,16 +179,17 @@ export function PhoneUploadButton({
 	}, []);
 
 	useEffect(() => {
-		if (disabled || prewarmRequestedRef.current || typeof fetch !== "function") return;
+		if (disabled || bgSessionId || globalPrewarmRequested || prewarmRequestedRef.current || typeof fetch !== "function") return;
 		if (typeof process === "object" && process.env?.NODE_ENV === "test") return;
 		if (typeof window === "undefined" || typeof window.ResizeObserver !== "function") return;
+		globalPrewarmRequested = true;
 		prewarmRequestedRef.current = true;
 		void fetch("/api/attachments/phone", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ warm: true }),
 		}).catch(() => {});
-	}, [disabled]);
+	}, [disabled, bgSessionId]);
 
 	// Keep polling received camera uploads quietly in the background across dock transitions.
 	useEffect(() => {
