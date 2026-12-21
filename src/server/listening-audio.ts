@@ -1,7 +1,10 @@
+import { spawn } from "node:child_process";
+import * as crypto from "node:crypto";
 import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { Readable } from "node:stream";
+import { PATHS } from "../../config.ts";
 import { resolveSourcePath } from "../agent/tools/fs-shared.ts";
 import { apiRequestRefusal } from "./desktop-access.ts";
 
@@ -18,6 +21,133 @@ export const LISTENING_AUDIO_MIME_BY_EXT: Readonly<Record<string, string>> = {
 
 const MAX_AUDIO_BYTES = 512 * 1024 * 1024;
 const MAX_PATH_LENGTH = 4096;
+const MAX_CLIP_DURATION_SEC = 300;
+const FFMPEG_TIMEOUT_MS = 15_000;
+const inFlightClips = new Map<string, Promise<string | null>>();
+
+function resolveFfmpegCandidates(): string[] {
+	const list: string[] = [];
+	const override = process.env.FFMPEG_PATH?.trim();
+	if (override) list.push(override);
+	list.push("ffmpeg");
+	if (process.platform === "win32" && process.env.LOCALAPPDATA?.trim()) {
+		list.push(path.join(/* turbopackIgnore: true */ process.env.LOCALAPPDATA.trim(), "Microsoft", "WinGet", "Links", "ffmpeg.exe"));
+	}
+	return list;
+}
+
+function parseClipParams(url: URL): { start: number; end: number; strict: boolean } | null {
+	const startRaw = url.searchParams.get("start");
+	const endRaw = url.searchParams.get("end");
+	if (startRaw === null || endRaw === null) return null;
+	const start = Number(startRaw);
+	const end = Number(endRaw);
+	if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return null;
+	const duration = end - start;
+	if (duration > MAX_CLIP_DURATION_SEC) return null;
+	return { start, end: start + Math.max(0.5, duration), strict: url.searchParams.get("strict") === "1" };
+}
+
+function runFfmpegClip(binary: string, inputPath: string, outputPath: string, startSec: number, durationSec: number): Promise<boolean> {
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (ok: boolean) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			resolve(ok);
+		};
+		let child: ReturnType<typeof spawn>;
+		try {
+			child = spawn(
+				/* turbopackIgnore: true */ binary,
+				[
+					"-hide_banner",
+					"-loglevel", "error",
+					"-y",
+					"-ss", startSec.toFixed(3),
+					"-t", durationSec.toFixed(3),
+					"-i", inputPath,
+					"-vn",
+					"-ac", "1",
+					"-ar", "24000",
+					"-codec:a", "libmp3lame",
+					"-b:a", "48k",
+					"-write_xing", "1",
+					outputPath,
+				],
+				{ stdio: ["ignore", "ignore", "ignore"], windowsHide: true },
+			);
+		} catch {
+			finish(false);
+			return;
+		}
+		const timer = setTimeout(() => {
+			try { child.kill(); } catch { /* ignore */ }
+			finish(false);
+		}, FFMPEG_TIMEOUT_MS);
+		timer.unref?.();
+		child.once("error", () => finish(false));
+		child.once("close", (code) => finish(code === 0));
+	});
+}
+
+async function ensureClippedAudio(
+	absolute: string,
+	stat: fsSync.Stats,
+	startSec: number,
+	endSec: number,
+): Promise<string | null> {
+	const durationSec = Math.max(0.5, endSec - startSec);
+	const keyHash = crypto
+		.createHash("sha256")
+		.update(`${absolute}|${stat.size}|${Math.trunc(stat.mtimeMs)}|${startSec.toFixed(2)}|${endSec.toFixed(2)}|mono24k48mp3-v1`)
+		.digest("hex");
+	const cacheDir = path.join(/* turbopackIgnore: true */ PATHS.data, "cache", "listening-clips");
+	const targetPath = path.join(/* turbopackIgnore: true */ cacheDir, `${keyHash}.mp3`);
+
+	try {
+		const cached = await fs.stat(targetPath);
+		if (cached.isFile() && cached.size > 0) return targetPath;
+	} catch {
+		// cache miss
+	}
+
+	const pending = inFlightClips.get(keyHash);
+	if (pending) return pending;
+
+	const task = (async (): Promise<string | null> => {
+		try {
+			await fs.mkdir(cacheDir, { recursive: true });
+		} catch {
+			return null;
+		}
+		const tmpPath = path.join(/* turbopackIgnore: true */ cacheDir, `${keyHash}.tmp-${process.pid}-${Date.now()}.mp3`);
+		try {
+			for (const bin of resolveFfmpegCandidates()) {
+				const ok = await runFfmpegClip(bin, absolute, tmpPath, startSec, durationSec);
+				if (!ok) continue;
+				const produced = await fs.stat(tmpPath).catch(() => null);
+				if (!produced || !produced.isFile() || produced.size <= 0) continue;
+				try {
+					await fs.rename(tmpPath, targetPath);
+					return targetPath;
+				} catch {
+					// Another concurrent process may have won the race.
+					const existing = await fs.stat(targetPath).catch(() => null);
+					if (existing && existing.isFile() && existing.size > 0) return targetPath;
+				}
+			}
+			return null;
+		} finally {
+			await fs.unlink(tmpPath).catch(() => {});
+		}
+	})().finally(() => {
+		inFlightClips.delete(keyHash);
+	});
+	inFlightClips.set(keyHash, task);
+	return task;
+}
 
 export function listeningAudioMimeType(filePath: string): string | undefined {
 	return LISTENING_AUDIO_MIME_BY_EXT[path.extname(filePath).toLowerCase()];
@@ -114,13 +244,41 @@ export async function serveAuthorizedListeningAudio(request: Request): Promise<R
 		return Response.json({ error: "Audio file exceeds the 512 MiB limit." }, { status: 413, headers: { "Cache-Control": "no-store" } });
 	}
 
-	const etag = `"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+	let servePath = absolute;
+	let serveMime = mimeType;
+	let serveStat = stat;
+	const extraClipHeaders: Record<string, string> = {};
+	const clip = parseClipParams(url);
+	if (clip && stat.size > 64 * 1024) {
+		const clippedPath = await ensureClippedAudio(absolute, stat, clip.start, clip.end);
+		if (clippedPath) {
+			const clippedStat = await fs.stat(clippedPath).catch(() => null);
+			if (clippedStat && clippedStat.isFile() && clippedStat.size > 0) {
+				servePath = clippedPath;
+				serveMime = "audio/mpeg";
+				serveStat = clippedStat;
+				extraClipHeaders["X-LH-Clip-Applied"] = "1";
+				extraClipHeaders["X-LH-Clip-Start"] = clip.start.toFixed(2);
+			}
+		} else if (clip.strict) {
+			return Response.json({ error: "Clip extraction unavailable (ffmpeg missing or failed)." }, { status: 501, headers: { "Cache-Control": "no-store" } });
+		}
+	} else if (clip?.strict) {
+		// Tiny source file (<= 64 KB) already costs less than clipping overhead;
+		// tell strict clip clients to use full-file coordinates cleanly.
+		return Response.json({ error: "Source audio is already compact; stream full file." }, { status: 501, headers: { "Cache-Control": "no-store" } });
+	}
+
+	const etag = `"${serveStat.size.toString(16)}-${Math.trunc(serveStat.mtimeMs).toString(16)}"`;
 	const baseHeaders: Record<string, string> = {
-		"Content-Type": mimeType,
+		"Content-Type": serveMime,
 		"Accept-Ranges": "bytes",
 		"ETag": etag,
-		"Cache-Control": "private, max-age=86400, no-transform",
+		"Cache-Control": extraClipHeaders["X-LH-Clip-Applied"]
+			? "private, max-age=604800, no-transform"
+			: "private, max-age=86400, no-transform",
 		"X-Content-Type-Options": "nosniff",
+		...extraClipHeaders,
 	};
 
 	const rangeHeader = request.headers.get("range");
@@ -129,13 +287,13 @@ export async function serveAuthorizedListeningAudio(request: Request): Promise<R
 	}
 
 	if (rangeHeader) {
-		const parsed = parseSingleByteRange(rangeHeader, stat.size);
+		const parsed = parseSingleByteRange(rangeHeader, serveStat.size);
 		if (parsed === "invalid") {
 			return new Response(null, {
 				status: 416,
 				headers: {
 					...baseHeaders,
-					"Content-Range": `bytes */${stat.size}`,
+					"Content-Range": `bytes */${serveStat.size}`,
 				},
 			});
 		}
@@ -144,18 +302,18 @@ export async function serveAuthorizedListeningAudio(request: Request): Promise<R
 		const headers = {
 			...baseHeaders,
 			"Content-Length": String(length),
-			"Content-Range": `bytes ${start}-${end}/${stat.size}`,
+			"Content-Range": `bytes ${start}-${end}/${serveStat.size}`,
 		};
 		if (method === "HEAD") return new Response(null, { status: 206, headers });
-		return new Response(streamFileRange(absolute, start, end, request.signal), { status: 206, headers });
+		return new Response(streamFileRange(servePath, start, end, request.signal), { status: 206, headers });
 	}
 
 	const headers = {
 		...baseHeaders,
-		"Content-Length": String(stat.size),
+		"Content-Length": String(serveStat.size),
 	};
 	if (method === "HEAD") return new Response(null, { status: 200, headers });
-	return new Response(streamFileRange(absolute, 0, stat.size - 1, request.signal), { status: 200, headers });
+	return new Response(streamFileRange(servePath, 0, serveStat.size - 1, request.signal), { status: 200, headers });
 }
 
 /**

@@ -12,13 +12,44 @@ export interface TranscriptRow {
 	gapAfter: number;
 }
 
+function isReasoningOnlyStep(parts: readonly LhViewPart[], from: number, to: number): boolean {
+	let hasReasoning = false;
+	for (let i = from; i < to; i++) {
+		const part = parts[i]!;
+		if (part.type === "step-start") continue;
+		if (part.type === "reasoning") {
+			hasReasoning = true;
+			continue;
+		}
+		if (part.type === "text" && !part.text?.trim()) continue;
+		return false;
+	}
+	return hasReasoning;
+}
+
 export function transcriptRows(messages: readonly LhViewMessage[]): TranscriptRow[] {
 	const rows: TranscriptRow[] = [];
 	messages.forEach((message, messageIndex) => {
-		const starts = [0];
+		const stepStarts = [0];
 		if (message.role === "assistant") message.parts.forEach((part, index) => {
-			if (index > 0 && part.type === "step-start") starts.push(index);
+			if (index > 0 && part.type === "step-start") stepStarts.push(index);
 		});
+		const starts: number[] = [];
+		for (let s = 0; s < stepStarts.length; s++) {
+			const start = stepStarts[s]!;
+			if (s === 0) {
+				starts.push(start);
+				continue;
+			}
+			const prevStart = starts[starts.length - 1]!;
+			const stepEnd = stepStarts[s + 1] ?? message.parts.length;
+			// Keep consecutive reasoning-only steps in one row so renderTranscriptFlow
+			// coalesces them into a single disclosure matching non-virtualized flow.
+			if (isReasoningOnlyStep(message.parts, prevStart, start) && isReasoningOnlyStep(message.parts, start, stepEnd)) {
+				continue;
+			}
+			starts.push(start);
+		}
 		starts.forEach((start, step) => {
 			const end = starts[step + 1] ?? message.parts.length;
 			const sourceIds = new Set<string>();

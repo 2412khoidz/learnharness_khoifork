@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { Home } from "@/components/home";
-import { readSettingsRecord } from "@/src/server";
+import { ComposerModelDisplay } from "@/components/model-picker";
+import { firstComposerModel, readSettingsRecord } from "@/src/server";
 import { resolveSettings, slotsConfigured } from "@/src/core";
 
 // Dynamic: the configured state is server-rendered into the page (the
@@ -23,6 +24,8 @@ export default async function HomePage() {
 	// the chains view. Also disabled in 5G Low-Bandwidth Web Share mode.
 	const rendering = !lowBandwidth && resolveSettings(record ?? null).graph.rendering;
 	return (
-		<Home initialConfigured={slotsConfigured(record?.models)} rendering={rendering} />
+		<ComposerModelDisplay seed={firstComposerModel(record?.models)}>
+			<Home initialConfigured={slotsConfigured(record?.models)} rendering={rendering} />
+		</ComposerModelDisplay>
 	);
 }

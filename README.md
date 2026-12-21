@@ -212,11 +212,12 @@ ChronoHarness kế thừa toàn bộ kiến trúc agent 4 pha từ [**LearnHarne
 
 ## Nền tảng hỗ trợ & Yêu cầu hệ thống
 
-- **Windows x64 (bộ cài sẵn):** Hỗ trợ đầy đủ qua bộ cài [`ChronoHarness-0.6.1-x64-setup.exe`](https://github.com/2412khoidz/learnharness_khoifork/releases/latest) (cài & lưu dữ liệu song song, độc lập với LearnHarness gốc).
+- **Windows x64 (bộ cài sẵn):** Hỗ trợ đầy đủ qua bộ cài [`ChronoHarness-0.9.3-x64-setup.exe`](https://github.com/2412khoidz/learnharness_khoifork/releases/latest) (cài & lưu dữ liệu song song, độc lập với LearnHarness gốc).
 - **macOS (App Desktop Electron):** Cấu hình `electron-builder.yml` dùng **Electron `44.9.3`** (yêu cầu tối thiểu **`macOS 13 Ventura`** trở lên) với target đóng gói mặc định **`arm64` (Apple Silicon M1+)** *(hiện chưa phát hành sẵn file `.dmg` trên GitHub Releases)*.
 - **Mac Intel đời cũ (`macOS 11 Big Sur` / `12 Monterey`) hoặc mở từ máy khác:**
   - **Cách nhẹ nhất (Web qua LAN / Tailscale):** Chạy bản Web server trên một máy Windows/Linux/Mac khác (`npm run build && npm run start -- -H 0.0.0.0 -p 3001`, có thể đặt `LH_DATA_DIR` và `LH_AUTH_FILE` tách riêng từng người theo [`docs/development.md`](docs/development.md#other-devices-on-your-network)), rồi truy cập từ **Firefox** hoặc **Chrome** trên máy Mac.
   - **Chạy Web độc lập trên Mac:** Lõi Next.js (`16.4.6`) cần `node >= 20.9.0` (`puppeteer-core >= 22.12.0`); có thể chạy web UI qua **Node.js 22 LTS+** (hỗ trợ macOS 11/12 Intel `x64`), lưu ý CI chính thức kiểm thử trên **Node.js 26**.
+- **Model & Tìm kiếm web:** Hỗ trợ API key, gói đăng ký desktop, [Claude Code CLI](docs/claude-code.md), [custom OpenAI-compatible endpoint](docs/custom-providers.md), và nhập giọng nói Parakeet offline. Tìm kiếm web tùy chọn (Settings → Providers → Search): Tavily, Brave, Exa, Firecrawl, Ollama, hoặc **DeepSeek Search** (cần key Search riêng, không tự bật khi chỉ có DeepSeek model key).
 
 ---
 

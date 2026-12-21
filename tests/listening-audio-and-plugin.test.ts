@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -7,6 +8,7 @@ import { describe, it } from "node:test";
 import { serveListeningAudio } from "../src/server/listening-audio.ts";
 import { getMobileCompanionSessionDetail } from "../src/server/phone-companion.ts";
 import { closePhoneUploadSession, createPhoneUploadSession } from "../src/server/phone-upload.ts";
+import { buildMobileHtml } from "../src/server/phone-mobile-ui.ts";
 import { closeWebShareSession, startWebShareSession } from "../src/server/web-share.ts";
 import { readTool } from "../src/agent/tools/read.ts";
 import { groupCuesIntoSegments, parseCaptions } from "../plugins/listening/src/vtt.ts";
@@ -521,6 +523,118 @@ describe("Mobile Companion Listening integration", () => {
 			assert.equal(userMsg?.listening?.transcript, payload.transcript);
 			assert.equal(userMsg?.listening?.cues?.length, 1);
 			assert.equal((userMsg?.listening?.grade as { accuracy?: number })?.accuracy, 50);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("clips and caches speech MP3 excerpts with ffmpeg (or returns 501 for compact sources)", async () => {
+		const dir = makeTempDir("lh-listening-clip-");
+		const tinyPath = path.join(dir, "tiny.mp3");
+		fs.writeFileSync(tinyPath, Buffer.alloc(1024, 0x41));
+		try {
+			const tinyRes = await serveListeningAudio(
+				new Request(`http://localhost:3000/api/listening/audio?path=${encodeURIComponent(tinyPath)}&start=0&end=5&strict=1`),
+			);
+			assert.equal(tinyRes.status, 501);
+
+			let hasFfmpeg = false;
+			try {
+				execFileSync("ffmpeg", ["-version"], { stdio: "ignore" });
+				hasFfmpeg = true;
+			} catch {
+				hasFfmpeg = false;
+			}
+			if (hasFfmpeg) {
+				const longPath = path.join(dir, "long.mp3");
+				execFileSync("ffmpeg", [
+					"-hide_banner", "-loglevel", "error", "-y",
+					"-f", "lavfi", "-i", "sine=frequency=440:duration=20",
+					"-ac", "2", "-ar", "44100", "-b:a", "192k",
+					longPath,
+				]);
+				const origBytes = fs.statSync(longPath).size;
+				const clipUrl = `http://localhost:3000/api/listening/audio?path=${encodeURIComponent(longPath)}&start=2.0&end=7.0&strict=1`;
+				const clipRes = await serveListeningAudio(new Request(clipUrl));
+				assert.equal(clipRes.status, 200);
+				assert.equal(clipRes.headers.get("x-lh-clip-applied"), "1");
+				assert.equal(clipRes.headers.get("x-lh-clip-start"), "2.00");
+				const clipBytes = (await clipRes.arrayBuffer()).byteLength;
+				assert.ok(clipBytes > 0 && clipBytes < origBytes / 4, `expected clip (${clipBytes}B) much smaller than original (${origBytes}B)`);
+
+				const clipRange = await serveListeningAudio(new Request(clipUrl, { headers: { Range: "bytes=0-15" } }));
+				assert.equal(clipRange.status, 206);
+				assert.equal(clipRange.headers.get("x-lh-clip-applied"), "1");
+			}
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("exposes nextProblemReady on concluded practice sessions and lazy audio preload='none' in Mobile UI", () => {
+		const dir = makeTempDir("lh-mc-next-");
+		const chatId = "chat-practice-next";
+		try {
+			const activePractice = {
+				id: chatId,
+				title: "Practice Listening",
+				kind: "practice",
+				createdAt: new Date().toISOString(),
+				updatedAt: new Date().toISOString(),
+				messages: [
+					{
+						id: "m-1",
+						role: "assistant",
+						timestamp: 1,
+						stopReason: "toolUse",
+						content: [{ type: "toolCall", id: "p-1", name: "problem", arguments: { statement: "Solve 1+1" } }],
+					},
+					{
+						id: "m-2",
+						role: "toolResult",
+						toolCallId: "p-1",
+						toolName: "problem",
+						timestamp: 2,
+						isError: false,
+						content: [{ type: "text", text: "ok" }],
+						details: { kind: "practice-pose" },
+					},
+				],
+			};
+			fs.writeFileSync(path.join(dir, `${chatId}.json`), JSON.stringify(activePractice));
+			const activeDetail = getMobileCompanionSessionDetail(chatId, { chatsDir: dir });
+			assert.equal(activeDetail.nextProblemReady, false);
+
+			const concludedPractice = {
+				...activePractice,
+				messages: [
+					...activePractice.messages,
+					{
+						id: "m-3",
+						role: "assistant",
+						timestamp: 3,
+						stopReason: "toolUse",
+						content: [{ type: "toolCall", id: "c-1", name: "conclude", arguments: { outcome: "solved" } }],
+					},
+					{
+						id: "m-4",
+						role: "toolResult",
+						toolCallId: "c-1",
+						toolName: "conclude",
+						timestamp: 4,
+						isError: false,
+						content: [{ type: "text", text: "concluded" }],
+						details: { kind: "practice-conclude" },
+					},
+				],
+			};
+			fs.writeFileSync(path.join(dir, `${chatId}.json`), JSON.stringify(concludedPractice));
+			const concludedDetail = getMobileCompanionSessionDetail(chatId, { chatsDir: dir });
+			assert.equal(concludedDetail.nextProblemReady, true);
+
+			const html = buildMobileHtml("/p/tok");
+			assert.match(html, /id="reader-next-problem"/);
+			assert.match(html, /audio\.preload\s*=\s*"none"/);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}

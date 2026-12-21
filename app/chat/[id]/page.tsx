@@ -1,8 +1,9 @@
 import { notFound } from "next/navigation";
-import { Chat } from "@/components/chat";
+import { ChatFromSeed } from "@/components/chat";
 import { OralExamHistory } from "@/components/oral-exam";
+import { serializeSessionSeed } from "@/components/session-seed";
 import { slotsConfigured, stripToolResultImages } from "@/src/core";
-import { compactionInFlight, getChat, isTurnRunning, readSettingsRecord, seedSessionNoteFromLegacyChat, turnFailure } from "@/src/server";
+import { compactionInFlight, firstComposerModel, getChat, isTurnRunning, projectNativePoseMessages, readDispatchJobStatuses, readSettingsRecord, seedSessionNoteFromLegacyChat, turnFailure } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
@@ -22,22 +23,27 @@ export default async function ChatPage({
 	// over the settings record, server-read — the same gate home/new read. The
 	// server's 503 stays the truth; this only decides whether the pill rides.
 	const record = readSettingsRecord();
+	const inFlight = isTurnRunning(chat.id);
+	const seedJson = serializeSessionSeed({
+		// Same projection and JSON representation as GET /api/chats/[id],
+		// with tool-result images stripped for fast UI transport.
+		messages: stripToolResultImages(projectNativePoseMessages(chat, inFlight)),
+		jobs: readDispatchJobStatuses(chat.id),
+		modelDisplay: firstComposerModel(record?.models, chat.settings),
+	});
 	return (
-		<Chat
+		<ChatFromSeed
 			key={chat.id}
 			chatId={chat.id}
 			title={chat.title}
 			kind={chat.kind ?? "teach"}
-			// Wave D: the record IS native agent history — the client view is
-				// derived app-side (core/view.ts projectView; GET serves the same
-				// native messages).
-				initialMessages={stripToolResultImages(chat.messages)}
+			seedJson={seedJson}
 			initialError={turnFailure(chat.id)}
 			initialConfigured={slotsConfigured(record?.models)}
 			initialPrompt={prompt}
 			// A teacher turn that outlived its client: the remounted view must
 			// attach (busy shimmer + poll), never resurrect the stale record.
-			initiallyInFlight={isTurnRunning(chat.id)}
+			initiallyInFlight={inFlight}
 			initiallyCompacting={compactionInFlight(chat.id)}
 		/>
 	);

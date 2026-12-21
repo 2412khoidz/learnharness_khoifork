@@ -8,8 +8,13 @@ import { ConfidenceReadout } from "@/components/confidence-rail";
 import { AnsweredOptionRow, ANSWERED_OPTION_LIST } from "@/components/question-option-presentation";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { SubmittedImages } from "./submitted-images";
-import { ThinkingBlock } from "@/components/thinking-block";
+import { LearnerAnswer, ThinkingBlock } from "@/components/thinking-block";
+import { DismissedNativeQuestionCard } from "@/components/dismissed-question-card";
 import { useDisclosure } from "@/components/disclosure-store";
+import { blurAfterPointerClick } from "@/components/focus-hygiene";
+import { TranscriptChevron, transcriptDisclosureTriggerClass } from "@/components/transcript-entry";
+import { cn } from "@/lib/utils";
+import { QUESTION_NEUTRAL_STATUS_COLOR, QUESTION_TRANSCRIPT_CARD, QuestionDisclosure, QuestionTranscriptPrompt } from "@/components/question-transcript-presentation";
 import { PathText } from "@/components/file-path-chip";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { useAppearance } from "@/components/settings/appearance";
@@ -31,6 +36,22 @@ function scrollParent(el: HTMLElement): HTMLElement | null {
 	return null;
 }
 
+type AnsweredCardProps = {
+	answer: QuestionAnswerData;
+	input?: unknown;
+	toolCallId?: string;
+	toolName?: string;
+	stateKey?: string;
+	/** `<chatId>:<toolCallId>` — where this answer's recorded analysis lives. */
+	mistakeId?: string;
+	/** Optional manual save action for answered free-recall (`explain`/`recall`) cards. */
+	onSaveMistake?: () => Promise<void>;
+};
+
+export function AnsweredCard(props: AnsweredCardProps) {
+	return props.answer.dismissed ? <DismissedNativeQuestionCard {...props} /> : <AnsweredQuestion {...props} />;
+}
+
 /**
  * Static rendering of an answered question (tool part in `output-available`).
  *
@@ -38,26 +59,10 @@ function scrollParent(el: HTMLElement): HTMLElement | null {
  * explanation. Ask answers are NOT graded — a plain record of what was said.
  * (The v1 bug this pins: ask answers must never get quiz grading UI.)
  * Explain answers are graded by the MODEL in its next reply, not by the
- * client — the card reveals his answer, the committed correct answer, and
- * the explanation, with NO verdict chips (owner ruling 2026-09-27).
+ * client — the card keeps the learner's answer visible and tucks the
+ * committed answer (including its reasoning) behind Answer, with no verdict.
  */
-export function AnsweredCard({
-	answer: savedAnswer,
-	input,
-	toolCallId,
-	stateKey,
-	mistakeId,
-	onSaveMistake,
-}: {
-	answer: QuestionAnswerData;
-	input?: unknown;
-	toolCallId?: string;
-	stateKey?: string;
-	/** `<chatId>:<toolCallId>` — where this answer's recorded analysis lives. */
-	mistakeId?: string;
-	/** Optional manual save action for answered free-recall (`explain`/`recall`) cards. */
-	onSaveMistake?: () => Promise<void>;
-}) {
+function AnsweredQuestion({ answer: savedAnswer, input, toolCallId, mistakeId, onSaveMistake }: AnsweredCardProps) {
 	const answer = answerForPresentation(savedAnswer, input);
 	const optionLetters = answeredOptionLetters(savedAnswer, input);
 	const isExplain = answer.kind === "explain";
@@ -65,7 +70,7 @@ export function AnsweredCard({
 	const recallGrade = useContext(RecallGradesContext).get(mistakeId ?? "");
 	const analysis = mistake?.status === "ready" ? mistake.analysis : undefined;
 	const hasAnalysis = Boolean(analysis) || mistake?.status === "pending" || (isExplain && mistake?.status === "failed" && !answer.explanation);
-	const [whyOpen, setWhyOpen] = useDisclosure("why"); // the tucked explanation (predictions, owner 2026-10-03), expands when Appearance → Start expanded opens it
+	const [whyOpen, setWhyOpen] = useDisclosure("why");
 	const [savingMistake, setSavingMistake] = useState(false);
 	const [saveMistakeError, setSaveMistakeError] = useState<string | null>(null);
 
@@ -82,7 +87,7 @@ export function AnsweredCard({
 	const questionTextRef = useRef<HTMLDivElement>(null);
 	const detailsRef = useRef<HTMLDivElement>(null);
 	const optionsRef = useRef<HTMLDivElement>(null);
-	const adaptable = appearance.adaptiveQuestions && !!toolCallId && !answer.dismissed
+	const adaptable = appearance.adaptiveQuestions && !!toolCallId
 		&& (answer.kind === "quiz" || answer.kind === "ask") && (answer.options?.length ?? 0) > 0;
 	const [near, setNear] = useState(false);
 	const [cardInner, setCardInner] = useState(0);
@@ -146,13 +151,7 @@ export function AnsweredCard({
 	const columnStyle: CSSProperties | undefined = columns
 		? { gridTemplateColumns: `minmax(0, 1fr) calc(${columns.answer}px - ${ANSWER_COLUMN_INSET_CSS})`, columnGap: COLUMN_GAP_CSS }
 		: undefined;
-	if (answer.dismissed) {
-		return (
-			<div className="rounded-xl border bg-card p-4 text-sm text-muted-foreground">
-				<span className="font-medium">{answer.questionText}</span> — skipped
-			</div>
-		);
-	}
+
 
 	const isQuiz = answer.kind === "quiz";
 	const selectedIdx = new Set(answer.answers.map((a) => a.index));
@@ -166,24 +165,14 @@ export function AnsweredCard({
 	const askInput = answer.kind === "ask" ? parseAskInput(input) : undefined;
 	const parsedDetails = askInput?.details ?? (answer.kind === "quiz" ? parseQuizInput(input)?.details : undefined);
 	const descByIndex = new Map((askInput?.options ?? []).map((o, i) => [i + 1, o.description]));
+	const freeForm = !isQuiz && !askInput?.options?.length && !answer.options?.length && !answer.other;
 
 	return (
-		<>
-		{/* The reading channel LIFTED (owner round, 2026-10-05): thoughts
-		    captured while reading are chronologically PRIOR to the question —
-		    rendered as its own user-side block ABOVE the card, the unified
-		    ThinkingBlock, instead of an inset inside the answer. Same muted
-		    rail as before; the label is now plain "Your thinking". */}
-		{(answer.readingThinking || answer.images?.readingThinking?.length) && (
-			<ThinkingBlock testId="reading-thinking-block" label="YOUR THINKING" text={answer.readingThinking ?? ""} images={answer.images?.readingThinking} />
-		)}
-		{/* [&>*:last-child]:mb-0 (owner round, 2026-10-07): on ask cards the
-		    thinking row is the last child — its my-3 stacked with the card's
-		    p-4 into a 28px void below (12px above); the card's own padding is
-		    the bottom rhythm when a row ends the card. */}
+		// The card's own padding is the bottom rhythm when the in-card
+		// answer thinking row is its last child (owner, 2026-10-07).
 		<div
 			ref={cardRef}
-			className="rounded-xl border bg-card p-4 text-card-foreground [&>*:last-child]:mb-0"
+			className={`${QUESTION_TRANSCRIPT_CARD} p-4 [&>*:last-child]:mb-0`}
 			data-testid="answered-card"
 			data-question-layout={columns ? "columns" : "stacked"}
 		>
@@ -200,7 +189,7 @@ export function AnsweredCard({
 				{label}
 				{isQuiz &&
 					(answer.dontKnow ? (
-						<StatusBadge text="didn't know" />
+						<StatusBadge text="Didn't know" color={QUESTION_NEUTRAL_STATUS_COLOR} />
 					) : answer.correct ? (
 						<StatusBadge text="correct" color="var(--lh-success)" />
 					) : (
@@ -209,16 +198,7 @@ export function AnsweredCard({
 				{isExplain && recallGrade && <StatusBadge text={{ correct: "correct", partial: "partly correct", wrong: "incorrect", dont_know: "didn't know", uncertain: "needs review" }[recallGrade.verdict]} />}
 				{isExplain && mistake && <StatusBadge text="in mistakes" />}
 			</div>
-			<div ref={questionTextRef} className="mb-3 font-medium">
-				<ToolContentResponse>{answer.questionText}</ToolContentResponse>
-			</div>
-			{parsedDetails && (
-				// The details line, same paint as the pending dock (owner,
-				// 2026-10-12): full markdown, LaTeX included.
-				<div ref={detailsRef} className="mb-3 text-sm text-muted-foreground">
-					<ToolContentResponse>{parsedDetails}</ToolContentResponse>
-				</div>
-			)}
+			<QuestionTranscriptPrompt question={answer.questionText} details={parsedDetails} questionRef={questionTextRef} detailsRef={detailsRef} />
 			</div>
 			<div className={columns ? "flex min-w-0 flex-col justify-center" : "contents"}>
 
@@ -256,23 +236,32 @@ export function AnsweredCard({
 				</div>
 			)}
 
-			{answer.oralExam && (
-				<p role="status" className="mt-2 text-xs text-muted-foreground">
-					{answer.oralExam.endedBy === "learner" ? "Bạn đã kết thúc sớm. Bài chấm dựa trên phần đã trả lời." : "Giám khảo đã chốt bài."}
-				</p>
-			)}
-			{answer.text && <div className="lh-prose mt-2 whitespace-pre-wrap">“<PathText text={answer.text} />”</div>}
-			{!!answer.oralExam?.followUps.length && (
-				<div className="mt-3 space-y-2 border-t border-border/60 pt-2">
-					{answer.oralExam.followUps.map((turn, index) => (
-						<div key={index} className="lh-prose whitespace-pre-wrap">
-							<div className="font-medium"><PathText text={turn.question} /></div>
-							<div><PathText text={turn.answer} /></div>
+			{answer.oralExam ? (
+				<>
+					<p role="status" className="mt-2 text-xs text-muted-foreground">
+						{answer.oralExam.endedBy === "learner" ? "Bạn đã kết thúc sớm. Bài chấm dựa trên phần đã trả lời." : "Giám khảo đã chốt bài."}
+					</p>
+					{answer.text && <div className="lh-prose mt-2 whitespace-pre-wrap">“<PathText text={answer.text} />”</div>}
+					{!!answer.oralExam.followUps.length && (
+						<div className="mt-3 space-y-2 border-t border-border/60 pt-2">
+							{answer.oralExam.followUps.map((turn, index) => (
+								<div key={index} className="lh-prose whitespace-pre-wrap">
+									<div className="font-medium"><PathText text={turn.question} /></div>
+									<div><PathText text={turn.answer} /></div>
+								</div>
+							))}
 						</div>
-					))}
-				</div>
+					)}
+					<SubmittedImages images={answer.images?.answer} />
+				</>
+			) : freeForm ? (
+				<LearnerAnswer text={answer.text} images={answer.images?.answer} />
+			) : (
+				<>
+					{answer.text && <div className="lh-prose mt-2 whitespace-pre-wrap">“<PathText text={answer.text} />”</div>}
+					<SubmittedImages images={answer.images?.answer} />
+				</>
 			)}
-			<SubmittedImages images={answer.images?.answer} />
 
 			{/* The confidence record (owner round 6): the slider's rail, disc
 			    removed — the missing handle itself says "this is a record, not a
@@ -304,15 +293,8 @@ export function AnsweredCard({
 				/>
 			)}
 
-
-			{/* The explain reveal (owner ruling 2026-09-27): the committed answer
-			    — one field, reasoning included — shown on submit; no verdict,
-			    the model's next reply IS the grading. */}
-			{isExplain && answer.committed && (
-				<div className="mt-3 rounded-lg bg-muted py-2 text-sm text-muted-foreground">
-					<span className="font-medium text-foreground">The answer: </span>
-					<ToolContentResponse className="inline [&>p:first-child]:inline [&>p:first-child]:m-0">{presentMistakeAnalysis(answer.committed)}</ToolContentResponse>
-				</div>
+			{isExplain && typeof answer.committed === "string" && answer.committed.trim() && (
+				<QuestionDisclosure label="Answer" text={presentMistakeAnalysis(answer.committed)} />
 			)}
 			{isExplain && recallGrade && (recallGrade.strengths || recallGrade.missing || recallGrade.correction) && (
 				<details className="mt-3 rounded-lg border px-3 py-2 text-sm" data-testid="recall-assessment">
@@ -322,7 +304,6 @@ export function AnsweredCard({
 					{recallGrade.correction && <div className="mt-2"><strong>Correction: </strong><ToolContentResponse>{presentMistakeAnalysis(recallGrade.correction)}</ToolContentResponse></div>}
 				</details>
 			)}
-
 			{isExplain && !mistake && !(answer as { byVoice?: boolean }).byVoice && onSaveMistake && (
 				<div className="mt-2 flex flex-wrap items-center gap-2">
 					<button
@@ -349,73 +330,69 @@ export function AnsweredCard({
 					{saveMistakeError && <span className="text-xs text-destructive">{saveMistakeError}</span>}
 				</div>
 			)}
-
-			{/* px-3→removed: card p-4 + box px-3 double-inset sat the "Why" label deeper
-			    than the option box edges (owner, round 3). Sides flush with everything
-			    else; py-2 stays for vertical air. */}
-			{/* One collapsed Why per card (mistakes fork). A wrong answer opens to
-			    the error analysis (error type, what the pick implies, what is right,
-			    one rule); "I don't know" opens to the short Why only (no error type,
-			    nothing to diagnose); anything else opens to the teacher's explanation.
-			    Hidden until clicked. */}
 			{(isQuiz || isExplain) && (hasAnalysis || answer.explanation) && (
-				<div className="mt-2" data-testid="tucked-explanation">
-					<button
-						type="button"
-						onClick={() => setWhyOpen((v) => !v)}
-						aria-expanded={whyOpen}
-						className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-					>
-						{whyOpen ? "Hide why" : "Why"}
-					</button>
-					{whyOpen && mistake && (analysis || mistake.status === "failed") && (
-						<p className="mt-1 text-xs text-muted-foreground" data-testid="mistake-analysis-model">Analysis model: {mistake.analysisModel ?? "not recorded for this older analysis"}</p>
-					)}
-					{whyOpen && analysis && mistake?.kind === "unanswered" && (
-						<div className="mt-1.5 rounded-lg border border-border/60 px-3 py-2.5 text-sm" data-testid="mistake-why">
-							<div className="text-xs text-muted-foreground">{analysis.topic}</div>
-							<ToolContentResponse className="mt-1.5 text-foreground">{presentMistakeAnalysis(analysis.correct)}</ToolContentResponse>
-							<div className="mt-1.5 text-foreground">
-								<span className="font-medium text-muted-foreground">Next time: </span>
-								<ToolContentResponse className="inline [&>p:first-child]:inline [&>p:first-child]:m-0">{presentMistakeAnalysis(analysis.rule)}</ToolContentResponse>
+				hasAnalysis ? (
+					<div className="mt-2" data-testid="tucked-explanation">
+						<button
+							type="button"
+							onClick={(event) => {
+								setWhyOpen((v) => !v);
+								blurAfterPointerClick(event);
+							}}
+							aria-expanded={whyOpen}
+							className={cn(transcriptDisclosureTriggerClass, "w-fit font-medium")}
+						>
+							{whyOpen ? "Hide why" : "Why"}
+							<TranscriptChevron />
+						</button>
+						{whyOpen && mistake && (analysis || mistake.status === "failed") && (
+							<p className="mt-1 text-xs text-muted-foreground" data-testid="mistake-analysis-model">Analysis model: {mistake.analysisModel ?? "not recorded for this older analysis"}</p>
+						)}
+						{whyOpen && analysis && mistake?.kind === "unanswered" && (
+							<div className="mt-1.5 rounded-lg border border-border/60 px-3 py-2.5 text-sm" data-testid="mistake-why">
+								<div className="text-xs text-muted-foreground">{analysis.topic}</div>
+								<ToolContentResponse className="mt-1.5 text-foreground">{presentMistakeAnalysis(analysis.correct)}</ToolContentResponse>
+								<div className="mt-1.5 text-foreground">
+									<span className="font-medium text-muted-foreground">Next time: </span>
+									<ToolContentResponse className="inline [&>p:first-child]:inline [&>p:first-child]:m-0">{presentMistakeAnalysis(analysis.rule)}</ToolContentResponse>
+								</div>
 							</div>
-						</div>
-					)}
-					{whyOpen && analysis && mistake?.kind !== "unanswered" && (
-						<div className="mt-1.5 rounded-lg border border-border/60 px-3 py-2.5 text-sm" data-testid="mistake-why">
-							<div className="flex items-center gap-2 text-xs">
-								<span className="rounded-sm bg-accent px-1.5 py-0.5 font-medium text-foreground" data-testid="mistake-why-type">
-									{ERROR_TYPE_LABELS[analysis.errorType]}
-								</span>
-								<span className="text-muted-foreground">{analysis.topic}</span>
+						)}
+						{whyOpen && analysis && mistake?.kind !== "unanswered" && (
+							<div className="mt-1.5 rounded-lg border border-border/60 px-3 py-2.5 text-sm" data-testid="mistake-why">
+								<div className="flex items-center gap-2 text-xs">
+									<span className="rounded-sm bg-accent px-1.5 py-0.5 font-medium text-foreground" data-testid="mistake-why-type">
+										{ERROR_TYPE_LABELS[analysis.errorType]}
+									</span>
+									<span className="text-muted-foreground">{analysis.topic}</span>
+								</div>
+								<ToolContentResponse className="mt-1.5 text-foreground">{presentMistakeAnalysis(analysis.whatYouDid)}</ToolContentResponse>
+								<ToolContentResponse className="mt-1 text-foreground">{presentMistakeAnalysis(analysis.correct)}</ToolContentResponse>
+								<div className="mt-1.5 text-foreground">
+									<span className="font-medium text-muted-foreground">Next time: </span>
+									<ToolContentResponse className="inline [&>p:first-child]:inline [&>p:first-child]:m-0">{presentMistakeAnalysis(analysis.rule)}</ToolContentResponse>
+								</div>
 							</div>
-							<ToolContentResponse className="mt-1.5 text-foreground">{presentMistakeAnalysis(analysis.whatYouDid)}</ToolContentResponse>
-							<ToolContentResponse className="mt-1 text-foreground">{presentMistakeAnalysis(analysis.correct)}</ToolContentResponse>
-							<div className="mt-1.5 text-foreground">
-								<span className="font-medium text-muted-foreground">Next time: </span>
-								<ToolContentResponse className="inline [&>p:first-child]:inline [&>p:first-child]:m-0">{presentMistakeAnalysis(analysis.rule)}</ToolContentResponse>
+						)}
+						{whyOpen && !analysis && answer.explanation && (
+							<div className="mt-1.5 rounded-lg bg-muted py-2 text-sm text-foreground/50">
+								<span className="font-medium text-muted-foreground">Why: </span>
+								<ToolContentResponse className="inline [&>p:first-child]:inline [&>p:first-child]:m-0">{presentMistakeAnalysis(answer.explanation)}</ToolContentResponse>
 							</div>
-						</div>
-					)}
-					{whyOpen && !analysis && answer.explanation && (
-						<div className="mt-1.5 rounded-lg bg-muted py-2 text-sm text-foreground/50">
-							<span className="font-medium text-muted-foreground">Why: </span>
-							{/* Keep the first paragraph beside the label, not every paragraph:
-							   later paragraphs must retain their recovered document structure. */}
-							<ToolContentResponse className="inline [&>p:first-child]:inline [&>p:first-child]:m-0">{presentMistakeAnalysis(answer.explanation)}</ToolContentResponse>
-						</div>
-					)}
-					{whyOpen && !analysis && !answer.explanation && mistake?.status === "pending" && (
-						<div className="mt-1.5 text-xs text-muted-foreground" data-testid="mistake-why-pending">Working out why…</div>
-					)}
-					{whyOpen && !analysis && !answer.explanation && mistake?.status === "failed" && (
-						<div className="mt-1.5 text-xs text-muted-foreground" data-testid="mistake-why-failed">
-							{/incomplete json segment at the end|unexpected end of json input/i.test(mistake.error ?? "") ? "AI explanation was interrupted or incomplete. Retry analysis in Mistakes or choose another Analyst model." : mistake.error || "Analysis unavailable."}
-						</div>
-					)}
-				</div>
+						)}
+						{whyOpen && !analysis && !answer.explanation && mistake?.status === "pending" && (
+							<div className="mt-1.5 text-xs text-muted-foreground" data-testid="mistake-why-pending">Working out why…</div>
+						)}
+						{whyOpen && !analysis && !answer.explanation && mistake?.status === "failed" && (
+							<div className="mt-1.5 text-xs text-muted-foreground" data-testid="mistake-why-failed">
+								{/incomplete json segment at the end|unexpected end of json input/i.test(mistake.error ?? "") ? "AI explanation was interrupted or incomplete. Retry analysis in Mistakes or choose another Analyst model." : mistake.error || "Analysis unavailable."}
+							</div>
+						)}
+					</div>
+				) : (
+					answer.explanation && <QuestionDisclosure label="Why" text={presentMistakeAnalysis(answer.explanation)} />
+				)
 			)}
 		</div>
-		</>
 	);
 }

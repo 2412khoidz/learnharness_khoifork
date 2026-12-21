@@ -40,11 +40,11 @@ const TUNNEL_IDLE_TTL_MS = 60 * 60 * 1000;
 const STANDBY_HEALTH_RECHECK_MS = 10_000;
 const STANDBY_LHR_RECHECK_MS = 15_000;
 const CF_RATE_LIMIT_COOLDOWN_MS = 3 * 60 * 1000;
-const CF_DEGRADED_COOLDOWN_MS = 10 * 60 * 1000;
-const CF_PARALLEL_SSH_HEADSTART_MS = 9_000;
+const CF_DEGRADED_COOLDOWN_MS = 60 * 1000;
+const CF_PARALLEL_SSH_HEADSTART_MS = 22_000;
 const SSH_TUNNEL_STARTUP_TIMEOUT_MS = 25_000;
-const CF_TUNNEL_STARTUP_TIMEOUT_MS = 20_000;
-const CF_TUNNEL_READINESS_TIMEOUT_MS = 15_000;
+const CF_TUNNEL_STARTUP_TIMEOUT_MS = 25_000;
+const CF_TUNNEL_READINESS_TIMEOUT_MS = 28_000;
 const CF_TUNNEL_MAX_ATTEMPTS = 2;
 const CF_TUNNEL_RETRY_DELAY_MS = 1_500;
 const ANSI_CSI_RE = new RegExp("\\x1b\\[[0-9;]*[A-Za-z]", "g");
@@ -433,9 +433,6 @@ export function defaultPhoneTunnelSpawner(
 						const losingCf = cfHandle;
 						cfHandle = null;
 						closeHandle(losingCf);
-						if (trackSharedCooldown) {
-							cfQuickDegradedUntil = Date.now() + CF_DEGRADED_COOLDOWN_MS;
-						}
 					}
 				} else if (sshHandle !== handle) {
 					return;
@@ -509,9 +506,9 @@ export function defaultPhoneTunnelSpawner(
 					startFallback();
 					return;
 				}
-				// If a full DNS/startup readiness window already timed out (~15s+), go straight to SSH fallback
+				// If a full DNS/startup readiness window already timed out (~25s+), go straight to SSH fallback
 				// instead of burning another 30+ seconds retrying the same degraded quick-tunnel registrar.
-				if (attempt === 1 && Date.now() - startedAt >= 15_000 && reason && /readiness|timed out/i.test(reason)) {
+				if (attempt === 1 && Date.now() - startedAt >= 25_000 && reason && /readiness|timed out/i.test(reason)) {
 					if (trackSharedCooldown) {
 						cfQuickDegradedUntil = Date.now() + CF_DEGRADED_COOLDOWN_MS;
 					}
@@ -1584,6 +1581,7 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 					note?: unknown;
 					selectedValues?: unknown;
 					dontKnow?: unknown;
+					nextProblem?: unknown;
 					listeningSubmission?: unknown;
 				};
 				const selectedValues = Array.isArray(body.selectedValues)
@@ -1604,6 +1602,7 @@ function handlePhoneRequest(session: InternalPhoneSession, req: http.IncomingMes
 						note: typeof body.note === "string" ? body.note : undefined,
 						selectedValues,
 						dontKnow: body.dontKnow === true,
+						nextProblem: body.nextProblem === true,
 						listeningSubmission,
 					},
 					{

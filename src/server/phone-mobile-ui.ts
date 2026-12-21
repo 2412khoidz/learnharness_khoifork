@@ -630,6 +630,7 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
             <label class="btn btn-sm" for="reader-file">&#128206; Attach File</label>
           </div>
           <div id="reader-attachments" class="attach-strip hidden" aria-live="polite"></div>
+          <button type="button" class="btn btn-block hidden" id="reader-next-problem" style="background:#2f855a;border-color:#2f855a;color:#fff;font-weight:700;letter-spacing:0.04em">NEXT PROBLEM &rarr;</button>
           <textarea id="reader-reply" class="field" placeholder="Write your answer, question, or reasoning..." style="min-height:58px"></textarea>
           <button type="button" class="btn btn-primary btn-block" id="reader-send-reply">Send to Tutor</button>
         </div>
@@ -999,7 +1000,8 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     pollTimer: null,
     listeningPlayers: [],
     pendingListeningSig: "",
-    pendingListeningPlayer: null
+    pendingListeningPlayer: null,
+    activeAudioStopper: null
   };
   var voiceSavedSession = null;
   document.addEventListener("lh-phone-voice-saved", function (event) {
@@ -1880,9 +1882,46 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     errEl.className = "l-err hidden";
 
     var audio = document.createElement("audio");
-    audio.preload = "metadata";
+    audio.preload = "none";
     audio.setAttribute("playsinline", "");
-    audio.src = COMPANION_URL + "/listening-audio?path=" + encodeURIComponent(opts.audioPath || "");
+    var MAX_CLIP_SEC = 180;
+    var loadedStart = null;
+    var loadedEnd = null;
+    var baseOffset = 0;
+    var usingFull = false;
+    var srcSet = false;
+
+    function buildAudioUrl(fromSec, toSec, forceFull) {
+      var base = COMPANION_URL + "/listening-audio?path=" + encodeURIComponent(opts.audioPath || "");
+      if (forceFull || !isFinite(fromSec) || !isFinite(toSec) || (toSec - fromSec) > MAX_CLIP_SEC) return base;
+      var s = Math.max(0, fromSec);
+      var e = Math.max(s + 0.5, toSec);
+      return base + "&start=" + s.toFixed(2) + "&end=" + e.toFixed(2) + "&strict=1";
+    }
+    function ensureSrc(fromSec, toSec, forceFull) {
+      if (!forceFull && (toSec - fromSec) <= MAX_CLIP_SEC) {
+        if (srcSet && !usingFull && loadedStart !== null && loadedEnd !== null && fromSec >= loadedStart && toSec <= loadedEnd) {
+          return false;
+        }
+        var ps = Math.max(0, fromSec - 0.4);
+        var pe = toSec + 0.5;
+        loadedStart = ps;
+        loadedEnd = pe;
+        baseOffset = ps;
+        usingFull = false;
+        srcSet = true;
+        audio.src = buildAudioUrl(ps, pe, false);
+        return true;
+      }
+      if (srcSet && usingFull) return false;
+      loadedStart = null;
+      loadedEnd = null;
+      baseOffset = 0;
+      usingFull = true;
+      srcSet = true;
+      audio.src = buildAudioUrl(0, 0, true);
+      return true;
+    }
 
     box.appendChild(meta);
     box.appendChild(controls);
@@ -1905,15 +1944,29 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     function stopTimer() {
       if (timer) { clearInterval(timer); timer = null; }
     }
+    function pauseSelf() {
+      if (disposed) return;
+      audio.pause();
+      setPlaying(false);
+    }
     function setPlaying(next) {
       playing = next;
       playBtn.textContent = next ? "⏸ Dừng" : "▶ Nghe";
-      if (!next) stopTimer();
+      if (next) {
+        if (state.activeAudioStopper && state.activeAudioStopper !== pauseSelf) {
+          state.activeAudioStopper();
+        }
+        state.activeAudioStopper = pauseSelf;
+      } else {
+        if (state.activeAudioStopper === pauseSelf) state.activeAudioStopper = null;
+        stopTimer();
+      }
     }
     function seek(sec) {
       var target = Math.max(0, sec);
+      var local = Math.max(0, target - baseOffset);
       if (audio.readyState >= 1) {
-        try { audio.currentTime = target; } catch (e) {}
+        try { audio.currentTime = local; } catch (e) {}
       }
       updateTime(target);
     }
@@ -1927,7 +1980,7 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     }
     function monitor() {
       if (disposed || !playing) return;
-      var now = audio.currentTime;
+      var now = audio.currentTime + baseOffset;
       updateTime(now);
       if (now >= activeEnd + 0.06) {
         if (loop) {
@@ -1948,10 +2001,12 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
       rangeEl.textContent = formatSec(activeStart) + " – " + formatSec(activeEnd);
       errEl.classList.add("hidden");
       if (count) { replays++; emitTel(); }
+      var changed = ensureSrc(Math.min(clipStart, activeStart), Math.max(clipEnd, activeEnd), false);
       try { audio.playbackRate = speed; } catch (e) {}
-      if (audio.readyState < 1) {
+      var localStart = Math.max(0, activeStart - baseOffset);
+      if (changed || audio.readyState < 1) {
         pendingSeek = activeStart;
-        audio.muted = activeStart > 0.15;
+        audio.muted = localStart > 0.15;
       } else {
         pendingSeek = null;
         audio.muted = false;
@@ -1980,7 +2035,7 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
         var target = pendingSeek;
         pendingSeek = null;
         seek(target);
-        if (target <= 0.15) audio.muted = false;
+        if (Math.max(0, target - baseOffset) <= 0.15) audio.muted = false;
       } else {
         seek(activeStart);
         audio.muted = false;
@@ -2004,7 +2059,25 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
       }
     });
     audio.addEventListener("error", function () {
-      if (disposed) return;
+      if (disposed || !srcSet) return;
+      if (!usingFull) {
+        ensureSrc(clipStart, clipEnd, true);
+        pendingSeek = activeStart;
+        audio.muted = activeStart > 0.15;
+        try { audio.playbackRate = speed; } catch (e) {}
+        if (playing) {
+          var rp = audio.play();
+          if (rp && rp.catch) rp.catch(function () {
+            if (!disposed) {
+              audio.muted = false;
+              setPlaying(false);
+              errEl.textContent = "Không tải được audio. Kiểm tra kết nối hoặc file nguồn trên máy tính.";
+              errEl.classList.remove("hidden");
+            }
+          });
+        }
+        return;
+      }
       audio.muted = false;
       setPlaying(false);
       errEl.textContent = "Không tải được audio. Kiểm tra kết nối hoặc file nguồn trên máy tính.";
@@ -2014,7 +2087,8 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     playBtn.addEventListener("click", function () {
       if (disposed) return;
       if (playing) { audio.pause(); setPlaying(false); return; }
-      var fresh = audio.currentTime <= activeStart + 0.15 || audio.currentTime >= activeEnd - 0.15;
+      var nowOrig = srcSet ? (audio.currentTime + baseOffset) : activeStart;
+      var fresh = !srcSet || nowOrig <= activeStart + 0.15 || nowOrig >= activeEnd - 0.15;
       if (fresh) {
         startPlay(clipStart, clipEnd, true);
       } else {
@@ -2028,9 +2102,10 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     });
     backBtn.addEventListener("click", function () {
       if (disposed) return;
-      var nextPos = Math.max(activeStart, audio.currentTime - 2);
-      seek(nextPos);
-      if (!playing) startPlay(nextPos, activeEnd, true);
+      var nowOrig = srcSet ? (audio.currentTime + baseOffset) : activeStart;
+      var nextPos = Math.max(activeStart, nowOrig - 2);
+      if (!playing || !srcSet) startPlay(nextPos, activeEnd, true);
+      else seek(nextPos);
     });
     loopBtn.addEventListener("click", function () {
       loop = !loop;
@@ -2046,11 +2121,12 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
         if (typeof spd === "number" && isFinite(spd)) setSpeed(spd);
         startPlay(fromSec, toSec, true);
       },
-      pause: function () { if (!disposed) { audio.pause(); setPlaying(false); } },
+      pause: function () { pauseSelf(); },
       dispose: function () {
         if (disposed) return;
         disposed = true;
         stopTimer();
+        if (state.activeAudioStopper === pauseSelf) state.activeAudioStopper = null;
         try { audio.pause(); audio.removeAttribute("src"); audio.load(); } catch (e) {}
         box.remove();
       }
@@ -2448,6 +2524,11 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     }
 
     renderMobilePendingListening(detail.pendingListening || null);
+    var nextBtn = byId("reader-next-problem");
+    if (nextBtn) {
+      nextBtn.classList.toggle("hidden", !detail.nextProblemReady);
+      nextBtn.disabled = !!detail.busy;
+    }
 
     var pendingWrap = byId("reader-pending-wrap");
     var pq = detail.pendingQuestion;
@@ -2706,6 +2787,12 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
 
   byId("reader-save-note").addEventListener("click", function () {
     sendMobileSessionAction({ note: byId("reader-notes").value }, byId("reader-save-note"));
+  });
+
+  byId("reader-next-problem").addEventListener("click", function () {
+    var nextBtn = byId("reader-next-problem");
+    if (!state.activeSession || !state.activeSession.nextProblemReady || nextBtn.disabled) return;
+    sendMobileSessionAction({ nextProblem: true }, nextBtn);
   });
 
   byId("reader-send-reply").addEventListener("click", function () {

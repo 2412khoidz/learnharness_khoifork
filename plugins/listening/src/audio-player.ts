@@ -13,9 +13,16 @@ export interface ListeningAudioPlayerHandle {
 }
 
 const SPEEDS = [0.75, 0.85, 1, 1.25] as const;
+const MAX_CLIP_SECONDS = 180;
+let activePlayerPause: (() => void) | null = null;
 
-export function buildListeningAudioUrl(audioPath: string): string {
-  return `/api/listening/audio?path=${encodeURIComponent(audioPath)}`;
+export function buildListeningAudioUrl(audioPath: string, clip?: { start: number; end: number }): string {
+  const base = `/api/listening/audio?path=${encodeURIComponent(audioPath)}`;
+  if (!clip || !Number.isFinite(clip.start) || !Number.isFinite(clip.end)) return base;
+  const start = Math.max(0, clip.start);
+  const end = Math.max(start + 0.5, clip.end);
+  if (end - start > MAX_CLIP_SECONDS) return base;
+  return `${base}&start=${start.toFixed(2)}&end=${end.toFixed(2)}&strict=1`;
 }
 
 /**
@@ -127,9 +134,46 @@ export function createListeningAudioPlayer(
   errorEl.hidden = true;
 
   const audio = doc.createElement("audio");
-  audio.preload = "metadata";
+  audio.preload = "none";
   audio.setAttribute("playsinline", "");
-  audio.src = buildListeningAudioUrl(options.audioPath);
+  // Lazy-load: do NOT assign audio.src until the learner taps Play, avoiding
+  // parallel audio downloads for every historical card in a session.
+  let loadedClipStart: number | null = null;
+  let loadedClipEnd: number | null = null;
+  let audioBaseOffset = 0;
+  let usingFullFallback = false;
+  let srcAssigned = false;
+
+  const ensureAudioSource = (fromSec: number, toSec: number, forceFull = false): boolean => {
+    const wantClip = !forceFull && (toSec - fromSec) <= MAX_CLIP_SECONDS;
+    if (wantClip) {
+      const covered =
+        srcAssigned &&
+        !usingFullFallback &&
+        loadedClipStart !== null &&
+        loadedClipEnd !== null &&
+        fromSec >= loadedClipStart &&
+        toSec <= loadedClipEnd;
+      if (covered) return false;
+      const padStart = Math.max(0, fromSec - 0.4);
+      const padEnd = toSec + 0.5;
+      loadedClipStart = padStart;
+      loadedClipEnd = padEnd;
+      audioBaseOffset = padStart;
+      usingFullFallback = false;
+      srcAssigned = true;
+      audio.src = buildListeningAudioUrl(options.audioPath, { start: padStart, end: padEnd });
+      return true;
+    }
+    if (srcAssigned && usingFullFallback) return false;
+    loadedClipStart = null;
+    loadedClipEnd = null;
+    audioBaseOffset = 0;
+    usingFullFallback = true;
+    srcAssigned = true;
+    audio.src = buildListeningAudioUrl(options.audioPath);
+    return true;
+  };
 
   root.append(topRow, controls, progressRow, errorEl);
   container.append(root);
@@ -155,19 +199,34 @@ export function createListeningAudioPlayer(
     }
   };
 
+  const pauseSelf = () => {
+    if (disposed) return;
+    audio.pause();
+    setPlayingState(false);
+  };
+
   const setPlayingState = (next: boolean) => {
     playing = next;
     playBtn.textContent = next ? "⏸ Dừng" : "▶ Nghe";
     playBtn.setAttribute("aria-label", next ? "Pause audio clip" : "Play audio clip");
-    if (!next) stopTimer();
+    if (next) {
+      if (activePlayerPause && activePlayerPause !== pauseSelf) {
+        activePlayerPause();
+      }
+      activePlayerPause = pauseSelf;
+    } else {
+      if (activePlayerPause === pauseSelf) activePlayerPause = null;
+      stopTimer();
+    }
   };
 
-  const seekSafely = (sec: number) => {
-    const target = Math.max(0, sec);
+  const seekSafely = (origSec: number) => {
+    const targetOrig = Math.max(0, origSec);
+    const targetLocal = Math.max(0, targetOrig - audioBaseOffset);
     if (audio.readyState >= 1) {
-      try { audio.currentTime = target; } catch { /* wait for metadata */ }
+      try { audio.currentTime = targetLocal; } catch { /* wait for metadata */ }
     }
-    updateUiForTime(target);
+    updateUiForTime(targetOrig);
   };
 
   const setSpeed = (speed: number) => {
@@ -183,7 +242,7 @@ export function createListeningAudioPlayer(
 
   const monitorBounds = () => {
     if (disposed || !playing) return;
-    const now = audio.currentTime;
+    const now = audio.currentTime + audioBaseOffset;
     updateUiForTime(now);
     if (now >= activeEnd + 0.06) {
       if (loopEnabled) {
@@ -208,12 +267,17 @@ export function createListeningAudioPlayer(
       replayCount++;
       emitTelemetry();
     }
+    const sourceChanged = ensureAudioSource(
+      Math.min(clipStart, activeStart),
+      Math.max(clipEnd, activeEnd),
+    );
     try { audio.playbackRate = playbackRate; } catch { /* ignore */ }
-    if (audio.readyState < 1) {
+    const localStart = Math.max(0, activeStart - audioBaseOffset);
+    if (sourceChanged || audio.readyState < 1) {
       // iOS Safari requires audio.play() synchronously inside the tap gesture.
       // Mute briefly when starting past 0s so there is no stray blip before seek settles.
       pendingSeekSec = activeStart;
-      audio.muted = activeStart > 0.15;
+      audio.muted = localStart > 0.15;
     } else {
       pendingSeekSec = null;
       audio.muted = false;
@@ -242,7 +306,7 @@ export function createListeningAudioPlayer(
       const target = pendingSeekSec;
       pendingSeekSec = null;
       seekSafely(target);
-      if (target <= 0.15) audio.muted = false;
+      if (Math.max(0, target - audioBaseOffset) <= 0.15) audio.muted = false;
     } else {
       seekSafely(activeStart);
       audio.muted = false;
@@ -273,7 +337,26 @@ export function createListeningAudioPlayer(
   });
 
   audio.addEventListener("error", () => {
-    if (disposed) return;
+    if (disposed || !srcAssigned) return;
+    if (!usingFullFallback) {
+      // Server returned 501 (e.g. ffmpeg unavailable); retry seamlessly with full-file stream.
+      ensureAudioSource(clipStart, clipEnd, true);
+      pendingSeekSec = activeStart;
+      audio.muted = activeStart > 0.15;
+      try { audio.playbackRate = playbackRate; } catch { /* ignore */ }
+      if (playing) {
+        void audio.play()?.catch(() => {
+          if (!disposed) {
+            audio.muted = false;
+            setPlayingState(false);
+            errorEl.textContent = "Không tải được audio từ máy chủ. Kiểm tra file nguồn hoặc kết nối Web Share.";
+            errorEl.hidden = false;
+          }
+        });
+      }
+      return;
+    }
+    audio.muted = false;
     setPlayingState(false);
     errorEl.textContent = "Không tải được audio từ máy chủ. Kiểm tra file nguồn hoặc kết nối Web Share.";
     errorEl.hidden = false;
@@ -286,10 +369,11 @@ export function createListeningAudioPlayer(
       setPlayingState(false);
       return;
     }
-    const resumeFrom = audio.currentTime > activeStart + 0.15 && audio.currentTime < activeEnd - 0.15
-      ? audio.currentTime
+    const nowOrig = srcAssigned ? audio.currentTime + audioBaseOffset : activeStart;
+    const resumeFrom = nowOrig > activeStart + 0.15 && nowOrig < activeEnd - 0.15
+      ? nowOrig
       : activeStart;
-    const isFreshStart = resumeFrom <= activeStart + 0.15;
+    const isFreshStart = !srcAssigned || resumeFrom <= activeStart + 0.15;
     if (isFreshStart) {
       startPlayback(clipStart, clipEnd, true);
     } else {
@@ -304,10 +388,12 @@ export function createListeningAudioPlayer(
 
   backBtn.addEventListener("click", () => {
     if (disposed) return;
-    const nextPos = Math.max(activeStart, audio.currentTime - 2);
-    seekSafely(nextPos);
-    if (!playing) {
+    const nowOrig = srcAssigned ? audio.currentTime + audioBaseOffset : activeStart;
+    const nextPos = Math.max(activeStart, nowOrig - 2);
+    if (!playing || !srcAssigned) {
       startPlayback(nextPos, activeEnd, true);
+    } else {
+      seekSafely(nextPos);
     }
   });
 
@@ -328,6 +414,7 @@ export function createListeningAudioPlayer(
     if (disposed) return;
     disposed = true;
     stopTimer();
+    if (activePlayerPause === pauseSelf) activePlayerPause = null;
     options.signal.removeEventListener("abort", dispose);
     try {
       audio.pause();

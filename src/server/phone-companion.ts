@@ -16,6 +16,7 @@ import {
 	newGraphContextMessage,
 	newUserMessage,
 	pendingPluginQuestionOf,
+	practiceProblemForCall,
 	userFacingTextOf,
 } from "../core/native-messages.ts";
 import { QUESTION_TOOLS, toolQuestionKind } from "../core/pending.ts";
@@ -164,6 +165,7 @@ export interface MobileCompanionSessionDetail {
 	pendingQuestionPrompt: string | null;
 	pendingQuestion?: MobilePendingQuestion | null;
 	pendingListening?: MobilePendingListening | null;
+	nextProblemReady?: boolean;
 	messageCount: number;
 	messages: MobileCompanionMessageItem[];
 }
@@ -1314,6 +1316,18 @@ function buildSessionDetail(
 	const activeProb = activeProblemOf(record.messages);
 	const activeProbOcc = activeProblemOccurrenceOf(record.messages);
 	const dangling = danglingQuestionOf(record.messages);
+	const hasAnyProblem = record.messages.some(
+		(m) => m.role === "assistant" && Array.isArray(m.content) && m.content.some(
+			(b, contentIndex) => b && typeof b === "object" && b.type === "toolCall" && !!practiceProblemForCall(record.messages, { messageId: m.id, contentIndex, toolCallId: b.id, toolName: b.name }),
+		),
+	);
+	const nextProblemReady =
+		record.kind === "practice" &&
+		!busy &&
+		!activeProb &&
+		!pendingPluginQ &&
+		!dangling &&
+		hasAnyProblem;
 
 	if (pendingPluginQ && pendingPluginQ.pluginId === "listening" && pendingPluginQ.typeId === "listening") {
 		pendingListening = toPendingListening(
@@ -1364,6 +1378,7 @@ function buildSessionDetail(
 		pendingQuestionPrompt,
 		pendingQuestion,
 		pendingListening,
+		nextProblemReady,
 		messageCount: items.length,
 		messages: items.slice(-60),
 	};
@@ -1417,6 +1432,7 @@ export async function appendMobileCompanionSessionNoteOrReply(
 		attachmentPaths?: string[];
 		selectedValues?: string[];
 		dontKnow?: boolean;
+		nextProblem?: boolean;
 		listeningSubmission?: MobileListeningSubmissionInput;
 	},
 	opts: MobileCompanionOptions = {},
@@ -1447,7 +1463,8 @@ export async function appendMobileCompanionSessionNoteOrReply(
 	const reply = [replyRaw, ...quotedAttachments].filter(Boolean).join("\n");
 	const hasSelection = Array.isArray(input.selectedValues) && input.selectedValues.length > 0;
 	const hasListeningSubmission = Boolean(input.listeningSubmission);
-	const hasAnswerAction = Boolean(reply || hasSelection || input.dontKnow || hasListeningSubmission);
+	const hasNextProblem = input.nextProblem === true;
+	const hasAnswerAction = Boolean(reply || hasSelection || input.dontKnow || hasListeningSubmission || hasNextProblem);
 
 	if (modifiedRecord) {
 		writeFileAtomicSync(resolveChatJsonPath(chatsDir, chatId), JSON.stringify(record, null, "\t"), {
@@ -1463,15 +1480,26 @@ export async function appendMobileCompanionSessionNoteOrReply(
 					import("./chat-handler.ts"),
 					import("./turn-liveness.ts"),
 				]);
-				if (hasListeningSubmission && isTurnRunning(chatId)) {
+				if ((hasListeningSubmission || hasNextProblem) && isTurnRunning(chatId)) {
 					throw new MobileCompanionError("Tutor is currently busy. Wait a moment and try again.", 409);
 				}
 				if (!isTurnRunning(chatId)) {
 					const activeProb = activeProblemOf(record.messages);
+					const pendingPluginQ = pendingPluginQuestionOf(record.messages);
 					const dangling = danglingQuestionOf(record.messages);
 					let turnInput: Parameters<typeof handleChatInput>[1] | null = null;
 
-					if (input.listeningSubmission) {
+					if (hasNextProblem) {
+						const hasAnyProblem = record.messages.some(
+							(m) => m.role === "assistant" && Array.isArray(m.content) && m.content.some(
+								(b, contentIndex) => b && typeof b === "object" && b.type === "toolCall" && !!practiceProblemForCall(record.messages, { messageId: m.id, contentIndex, toolCallId: b.id, toolName: b.name }),
+							),
+						);
+						if (record.kind !== "practice" || activeProb || pendingPluginQ || dangling || !hasAnyProblem) {
+							throw new MobileCompanionError("Next problem is not ready right now.", 409);
+						}
+						turnInput = { type: "next" };
+					} else if (input.listeningSubmission) {
 						const sub = input.listeningSubmission;
 						if (sub.kind === "problem") {
 							turnInput = {
@@ -1514,8 +1542,10 @@ export async function appendMobileCompanionSessionNoteOrReply(
 							void res.arrayBuffer().catch(() => {});
 							// Give the streaming turn a brief beat so initial state & turn liveness settle.
 							await new Promise((resolve) => setTimeout(resolve, 120));
-						} else if (hasListeningSubmission) {
-							let errMsg = `Could not submit listening answer (HTTP ${res.status}).`;
+						} else if (hasListeningSubmission || hasNextProblem) {
+							let errMsg = hasNextProblem
+								? `Could not advance to next problem (HTTP ${res.status}).`
+								: `Could not submit listening answer (HTTP ${res.status}).`;
 							try {
 								const data = await res.json() as { error?: unknown };
 								if (typeof data?.error === "string" && data.error.trim()) errMsg = data.error.trim();
@@ -1526,14 +1556,17 @@ export async function appendMobileCompanionSessionNoteOrReply(
 				}
 			} catch (err) {
 				if (err instanceof MobileCompanionError) throw err;
-				if (hasListeningSubmission) {
-					throw new MobileCompanionError(err instanceof Error ? err.message : "Failed to submit listening answer", 400);
+				if (hasListeningSubmission || hasNextProblem) {
+					throw new MobileCompanionError(
+						err instanceof Error ? err.message : (hasNextProblem ? "Failed to advance to next problem" : "Failed to submit listening answer"),
+						400,
+					);
 				}
 				// Fall back to persisting the learner's text directly on disk.
 			}
 		}
 
-		if (!triggeredAiTurn && reply && !hasListeningSubmission) {
+		if (!triggeredAiTurn && reply && !hasListeningSubmission && !hasNextProblem) {
 			const fresh = readChatRecord(chatsDir, chatId);
 			fresh.messages.push(newUserMessage(reply));
 			fresh.updatedAt = new Date().toISOString();

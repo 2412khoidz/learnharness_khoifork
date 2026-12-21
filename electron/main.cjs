@@ -178,6 +178,15 @@ process.on("uncaughtException", (err) => {
 	}
 });
 
+let stdoutState = "unobserved";
+
+function stopMirroringStdout(err) {
+	stdoutState = "broken";
+	// The reader disappearing is normal. Keep other sink errors diagnosable
+	// without routing them back through the failed sink.
+	if (err?.code !== "EPIPE") log(`stdout failed: ${err?.stack ?? err}`);
+}
+
 /** A free TCP port (listen(0) → the kernel assigns one). The close→spawn
  *  race is theoretical; localhost ports are rarely contended, and a failed
  *  spawn surfaces in the health check with the child's stderr in the log. */
@@ -201,14 +210,19 @@ function freePort() {
 
 function log(line) {
 	const stamp = new Date().toISOString();
-	// The stdout write is guarded (EPIPE hardening, 2026-10-10): a packaged
-	// app launched with a consumer-owned pipe (a launcher that exits, a
-	// piped run) must not die on its next log line when the pipe breaks.
-	// The file below stays the durable channel.
-	try {
-		console.log(`[lh ${stamp}] ${line}`);
-	} catch {
-		/* stdout gone — userData/logs/main.log still carries it */
+	if (stdoutState !== "broken") {
+		try {
+			if (stdoutState === "unobserved") {
+				// A failed pipe can emit an async error instead of throwing.
+				// Don't let uncaughtException log back to that pipe (#1512).
+				// Observe it only once we actually use the log mirror.
+				process.stdout?.on("error", stopMirroringStdout);
+				stdoutState = "mirroring";
+			}
+			console.log(`[lh ${stamp}] ${line}`);
+		} catch (err) {
+			stopMirroringStdout(err);
+		}
 	}
 	// Belt and braces: also append to userData/logs so a misbehaving child
 	// can be diagnosed after the window is gone. Best effort only.
@@ -590,6 +604,21 @@ function setupAutoUpdater() {
 		log("auto-update: dev build — updater disabled");
 		reportUpdateStatus("disabled");
 		return;
+	}
+	if (!process.env.LH_UPDATE_FEED && process.resourcesPath && typeof fs.existsSync === "function") {
+		try {
+			const updateConfigPath = path.join(process.resourcesPath, "app-update.yml");
+			if (fs.existsSync(updateConfigPath)) {
+				const baked = fs.readFileSync(updateConfigPath, "utf8");
+				if (/owner:\s*amosblomqvist\b/i.test(baked)) {
+					log("auto-update: upstream LearnHarness feed ignored in ChronoHarness build");
+					reportUpdateStatus("disabled");
+					return;
+				}
+			}
+		} catch {
+			/* absent or unreadable app-update.yml — fall through safely */
+		}
 	}
 	try {
 		autoUpdater = require("electron-updater").autoUpdater;

@@ -10,10 +10,10 @@ import { TRANSCRIPT_OVERSCAN, transcriptJumpWindow, transcriptJumpRestoreOffset,
 import { transcriptReadingAnchor, transcriptWindow } from "./transcript-window";
 import { useTranscriptScrollbar } from "./transcript-scrollbar";
 
-const TranscriptRowBody = memo(function TranscriptRowBody({ row, state, render }: {
-	row: TranscriptRow; state: Map<string, unknown>; render: (row: TranscriptRow) => ReactNode;
+const TranscriptRowBody = memo(function TranscriptRowBody({ row, index, state, render }: {
+	row: TranscriptRow; index: number; state: Map<string, unknown>; render: (row: TranscriptRow, index: number) => ReactNode;
 }) {
-	return <TranscriptRowState.Provider value={state}>{render(row)}</TranscriptRowState.Provider>;
+	return <TranscriptRowState.Provider value={state}>{render(row, index)}</TranscriptRowState.Provider>;
 });
 
 interface TranscriptJump extends TranscriptJumpWindow {
@@ -31,7 +31,7 @@ export interface VirtualTranscriptHandle {
 export function VirtualTranscript({ rows, handleRef, children }: {
 	rows: readonly TranscriptRow[];
 	handleRef: RefObject<VirtualTranscriptHandle | null>;
-	children: (row: TranscriptRow) => ReactNode;
+	children: (row: TranscriptRow, index: number) => ReactNode;
 }) {
 	const context = useStickToBottomContext();
 	const contextRef = useRef(context);
@@ -290,9 +290,9 @@ export function VirtualTranscript({ rows, handleRef, children }: {
 	return <div ref={root} data-virtual-transcript="" data-row-count={rows.length} data-transcript-jump={shift ? "" : undefined} data-transcript-drag={scrollbar.drag ? "" : undefined}
 		style={{ height: scrollbar.drag?.height ?? virtualizer.getTotalSize(), overflow: scrollbar.drag ? "clip" : undefined, position: "relative", width: "100%", overflowAnchor: "none" }}>
 		{items.map(item => <div key={item.key} ref={virtualizer.measureElement} data-index={item.index} data-transcript-row={item.index} data-session-find-root=""
-			className="flex min-w-0 flex-col gap-4"
+			className="lh-transcript-flow flex min-w-0 flex-col"
 			style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${item.start - scrollMargin + scrollbarOffset}px)`, paddingBottom: rows[item.index]!.gapAfter }}>
-			<TranscriptRowBody row={rows[item.index]!} state={stateForRow(rows[item.index]!.key)} render={children} />
+			<TranscriptRowBody row={rows[item.index]!} index={item.index} state={stateForRow(rows[item.index]!.key)} render={children} />
 		</div>)}
 	</div>;
 }
