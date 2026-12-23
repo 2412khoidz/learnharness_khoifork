@@ -18,6 +18,35 @@ export interface LanAddressCandidate {
 
 export type PhoneTunnelStatus = "off" | "starting" | "ready" | "error";
 
+export type PhoneCaptureDockKind = "composer" | "question" | "practice";
+
+export type PhoneCaptureState = "open" | "submitted" | "cancelled" | "expired";
+
+export interface PhoneCaptureItem extends AttachmentUploadResult {
+	id: string;
+	addedAt: number;
+	replacedItemId?: string;
+}
+
+export interface PhoneCaptureInfo {
+	captureId: string;
+	label: string;
+	deviceLabel: string;
+	chatId: string | null;
+	dockKind: PhoneCaptureDockKind;
+	state: PhoneCaptureState;
+	createdAt: number;
+	expiresAt: number;
+	items: PhoneCaptureItem[];
+}
+
+export interface PhoneCaptureTargetMeta {
+	label?: string;
+	deviceLabel?: string;
+	chatId?: string | null;
+	dockKind?: PhoneCaptureDockKind;
+}
+
 export interface PhoneUploadEntry extends AttachmentUploadResult {
 	index: number;
 	receivedAt: number;

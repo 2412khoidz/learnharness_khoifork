@@ -2472,6 +2472,7 @@ export function Chat({
 					onScrollToBottom={() => { void virtualTranscriptRef.current?.scrollToBottom(); }}
 					statsPortalHostRef={sessionFindScopeRef}
 					viewReader={inputViewReader}
+					sessionLabel={titleText}
 					viewTargets={surfaceTarget ? { text: textTarget()!, answer: builtinTarget, thinking: thinkingTarget(), pluginQuestion: pluginQuestionTarget(), pluginProblem: pluginProblemTarget() } : undefined}
 					pending={pending}
 					onPrepareBuiltin={prepareBuiltin}
@@ -2553,6 +2554,8 @@ export function Chat({
 							value={textRef.current}
 							pendingInput={pendingTextInput}
 							clipboard={composerClipboard}
+							chatId={chatId}
+							sessionLabel={titleText}
 							revision={composerDraftRevision}
 							onChange={recordComposerText}
 							inputRef={composerInputRef}
@@ -2841,6 +2844,7 @@ function TranscriptElementReporter({ onElement }: { onElement: (element: HTMLEle
 export function DockOverlay({
 	onScrollToBottom,
 	viewReader, viewTargets, unavailableOccurrence, statsPortalHostRef,
+	sessionLabel,
 	pending,
 	onPrepareBuiltin, onBuiltinPendingInput, onPrepareThinking, pendingThinkingInput, onPreparePluginQuestion, preparing, preparationStatus,
 	answerImageDraft, practiceDraftKey,
@@ -2880,6 +2884,7 @@ export function DockOverlay({
 	unavailableOccurrence?: import("@/src/core").PluginSubmissionOccurrence;
 	/** The local session body, outside the transcript's clipping container. */
 	statsPortalHostRef?: React.RefObject<HTMLElement | null>;
+	sessionLabel?: string;
 	pending: ReturnType<typeof pendingQuestionOf>;
 	onPrepareBuiltin: PrepareBuiltinSubmission;
 	answerImageDraft?: ClipboardImageDraft;
@@ -3470,6 +3475,7 @@ export function DockOverlay({
 								<QuestionDock
 									key={pending.key}
 									chatId={chatId}
+									sessionLabel={sessionLabel}
 									oralExamSource={oralExamSource}
 									voiceLessonActive={voiceLessonActive}
 									viewReader={nativeViewReader}
@@ -3500,6 +3506,8 @@ export function DockOverlay({
 								<PracticeDock
 									viewReader={practiceViewReader}
 									problemCallId={practice.toolCallId}
+									chatId={chatId}
+									sessionLabel={sessionLabel}
 									input={practice.input as { statement: string }}
 									expanded={expanded}
 									onExpand={() => {

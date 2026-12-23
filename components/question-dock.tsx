@@ -172,6 +172,7 @@ export interface QuestionDockProps {
 	oralExamSource?: (question: string, details?: string) => OralQuestionSource;
 	voiceLessonActive?: boolean;
 	chatId?: string;
+	sessionLabel?: string;
 	/** Private click-time view read: no draft save or dictation flush. */
 	viewReader?: ViewReaderRef<NativeQuestionViewState>;
 	toolName: "quiz" | "probe" | "ask_user_question" | "explain" | "recall";
@@ -225,6 +226,7 @@ export interface QuestionDockProps {
 
 export function QuestionDock({
 	chatId = "unknown",
+	sessionLabel,
 	oralExamSource,
 	voiceLessonActive,
 	viewReader,
@@ -294,6 +296,7 @@ export function QuestionDock({
 				<QuestionDockForm
 					key={`${chatId}:${toolCallId}`}
 					chatId={chatId}
+					sessionLabel={sessionLabel}
 					oralExamSource={oralExamSource}
 					voiceLessonActive={voiceLessonActive}
 					viewReader={viewReader}
@@ -393,6 +396,7 @@ export function QuestionDockBar({
 /** The expanded question: label, question, options, and the unified bottom row. */
 function QuestionDockForm({
 	chatId = "unknown",
+	sessionLabel,
 	oralExamSource,
 	voiceLessonActive,
 	viewReader,
@@ -1192,6 +1196,10 @@ function QuestionDockForm({
 						<span className="flex min-w-0 flex-wrap items-center gap-1">
 							<PhoneUploadButton
 								editorRef={qd.mode === "text" ? answerRef : thinkingRef}
+								clipboard={onPrepareSubmission ? clipboard : undefined}
+								chatId={chatId}
+								sessionLabel={sessionLabel || qd.question.slice(0, 48)}
+								dockKind="question"
 								compact
 								disabled={compactionRunning || preparing}
 							/>

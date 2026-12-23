@@ -288,6 +288,15 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
   .l-err { font-size: 12px; color: var(--error); }
   .l-hint-row { display: flex; justify-content: flex-end; }
   .l-link { border: 0; background: transparent; color: var(--muted); font-size: 12.5px; cursor: pointer; padding: 2px 4px; text-decoration: underline; }
+  .cap-banner { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--success) 45%, var(--border)); background: color-mix(in srgb, var(--success) 10%, var(--card)); margin-bottom: 10px; }
+  .cap-banner-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .cap-banner-title { font-size: 12.5px; font-weight: 700; color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cap-banner-sub { font-size: 11px; color: var(--muted); }
+  .cap-active-card { padding: 11px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--card); margin-bottom: 10px; }
+  .cap-active-card.is-done { border-color: color-mix(in srgb, var(--success) 45%, var(--border)); background: color-mix(in srgb, var(--success) 10%, var(--card)); }
+  .cap-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--card); font-size: 12.5px; }
+  .cap-item-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .cap-empty { padding: 14px 12px; border-radius: 12px; border: 1px dashed var(--border); background: var(--card); text-align: center; }
   .l-hint-box { padding: 8px 10px; border-radius: 9px; border: 1px dashed var(--border); background: var(--bg); font-family: var(--font-mono); font-size: 12.5px; color: var(--muted); line-height: 1.5; }
   .l-textarea { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-family: inherit; font-size: 16px; line-height: 1.45; min-height: 76px; resize: vertical; }
   .l-gap-box { padding: 10px 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); font-size: 15px; line-height: 2.1; white-space: pre-wrap; }
@@ -349,18 +358,29 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
       </button>
     </nav>
 
+    <div id="capture-live-banner" class="hidden" aria-live="polite"></div>
+
     <section class="panel active" id="panel-photo">
-      <p class="muted">Snap handwritten math proofs, notes, or problem sheets. Photos land directly in your desktop composer.</p>
-      <div class="list" style="margin-top:0">
-        <label class="btn btn-primary btn-block" for="cam">Take Photo with Camera</label>
-        <input id="cam" type="file" accept="image/*" capture="environment" />
-        <label class="btn btn-block" for="lib">Choose from Photo Library</label>
-        <input id="lib" type="file" accept="image/*" multiple />
+      <div id="capture-status-card" class="cap-active-card hidden" aria-live="polite"></div>
+      <div id="capture-empty-card" class="cap-empty hidden">
+        <div class="serif" style="font-size:15px;font-weight:700;margin-bottom:4px">Chưa có ô nào gọi camera</div>
+        <div class="muted" style="font-size:12px;line-height:1.45">Bấm biểu tượng <strong>📱</strong> ở ô nhập trên máy tính (hoặc <strong>Alt+P</strong>) để mở đúng lượt chụp cho câu đó — khỏi quét QR lại.</div>
+        <button type="button" class="btn btn-sm" id="cap-go-chat" style="margin-top:10px">Dùng tab Chat để gửi ảnh trực tiếp</button>
       </div>
-      <label class="muted" style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;cursor:pointer">
-        <input id="hd" type="checkbox" />
-        <span>High detail (2400px · slower over 4G/5G)</span>
-      </label>
+      <div id="capture-controls">
+        <p class="muted" id="capture-hint" style="margin-top:0">Ảnh chụp được đẩy thẳng vào ô nhập đang mở trên máy tính dạng thumbnail (gửi xong tự đóng sạch).</p>
+        <div class="list" style="margin-top:0">
+          <label class="btn btn-primary btn-block" for="cam" id="cam-label">Take Photo with Camera</label>
+          <input id="cam" type="file" accept="image/*" capture="environment" />
+          <label class="btn btn-block" for="lib" id="lib-label">Choose from Photo Library</label>
+          <input id="lib" type="file" accept="image/*" multiple />
+        </div>
+        <label class="muted" style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;cursor:pointer">
+          <input id="hd" type="checkbox" />
+          <span>High detail (2400px · slower over 4G/5G)</span>
+        </label>
+      </div>
+      <div class="list" id="capture-items-list" aria-live="polite"></div>
       <div class="list" id="upload-list" aria-live="polite"></div>
     </section>
 
@@ -1029,7 +1049,15 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     activeAudioStopper: null,
     eventSource: null,
     eventChatId: null,
-    companionDirty: false
+    companionDirty: false,
+    openCaptures: [],
+    selectedCaptureId: null,
+    lockedCaptureId: null,
+    watchedCapture: null,
+    replaceItemId: null,
+    captureDoneNotice: null,
+    captureEventSource: null,
+    captureEventWatchId: null
   };
   var voiceSavedSession = null;
   document.addEventListener("lh-phone-voice-saved", function (event) {
@@ -3438,21 +3466,303 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     }
   }
 
-  function uploadOne(file, entry) {
+  function readInitialCaptureParam() {
+    try {
+      var q = window.location.search || "";
+      if (!q || q.indexOf("capture=") < 0) return null;
+      var m = /[?&]capture=([^&]+)/.exec(q);
+      return m && m[1] ? decodeURIComponent(m[1]) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function findSelectedCapture() {
+    var list = state.openCaptures || [];
+    if (state.selectedCaptureId) {
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].captureId === state.selectedCaptureId) return list[i];
+      }
+    }
+    if (list.length === 1) return list[0];
+    return null;
+  }
+
+  function renderCaptureUI() {
+    var banner = byId("capture-live-banner");
+    var statusCard = byId("capture-status-card");
+    var emptyCard = byId("capture-empty-card");
+    var controls = byId("capture-controls");
+    var itemsList = byId("capture-items-list");
+    var hint = byId("capture-hint");
+    var list = state.openCaptures || [];
+    var active = findSelectedCapture();
+
+    if (active && state.selectedCaptureId !== active.captureId) {
+      state.selectedCaptureId = active.captureId;
+    }
+
+    // Banner visible on ANY tab when desktop calls camera (except when already on that exact Photo tab with 1 capture).
+    if (banner) {
+      banner.innerHTML = "";
+      if (list.length === 0 || (state.activeTab === "photo" && list.length === 1)) {
+        banner.className = "hidden";
+      } else {
+        banner.className = "cap-banner";
+        for (var bi = 0; bi < list.length; bi++) {
+          (function (cap) {
+            var row = document.createElement("div");
+            row.className = "cap-banner-row";
+            var info = document.createElement("div");
+            info.style.minWidth = "0";
+            info.style.flex = "1";
+            var title = document.createElement("div");
+            title.className = "cap-banner-title";
+            title.textContent = (active && active.captureId === cap.captureId ? "● " : "📸 ") + "Chờ ảnh: " + cap.label;
+            var sub = document.createElement("div");
+            sub.className = "cap-banner-sub";
+            sub.textContent = cap.deviceLabel + (cap.items && cap.items.length ? (" · " + cap.items.length + " ảnh") : "");
+            info.appendChild(title);
+            info.appendChild(sub);
+            var btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = (active && active.captureId === cap.captureId) ? "btn btn-sm btn-primary" : "btn btn-sm";
+            btn.textContent = (state.activeTab === "photo" && active && active.captureId === cap.captureId) ? "Đang chọn" : "Chụp ngay";
+            btn.addEventListener("click", function () {
+              state.selectedCaptureId = cap.captureId;
+              state.captureDoneNotice = null;
+              activateTab("photo");
+              renderCaptureUI();
+              try { byId("cam").click(); } catch (e) {}
+            });
+            row.appendChild(info);
+            row.appendChild(btn);
+            banner.appendChild(row);
+          })(list[bi]);
+        }
+      }
+    }
+
+    if (active) {
+      statusCard.className = "cap-active-card";
+      statusCard.innerHTML = "";
+      var h = document.createElement("div");
+      h.style.fontWeight = "700";
+      h.style.fontSize = "13px";
+      h.textContent = "📸 Đang chụp cho: " + active.label;
+      var meta = document.createElement("div");
+      meta.className = "muted";
+      meta.style.fontSize = "11.5px";
+      meta.style.marginTop = "2px";
+      meta.textContent = active.deviceLabel + " · " + ((active.items && active.items.length) || 0) + " ảnh trong nháp";
+      statusCard.appendChild(h);
+      statusCard.appendChild(meta);
+      emptyCard.className = "hidden";
+      controls.className = "";
+      if (hint) hint.textContent = "Ảnh sẽ hiện ngay thành thumbnail trong đúng ô đang mở trên máy tính (gửi bài xong tự đóng sạch).";
+      itemsList.innerHTML = "";
+      var items = active.items || [];
+      for (var ii = 0; ii < items.length; ii++) {
+        (function (item) {
+          var card = document.createElement("div");
+          card.className = "cap-item";
+          var nameWrap = document.createElement("div");
+          nameWrap.style.minWidth = "0";
+          nameWrap.style.flex = "1";
+          var nm = document.createElement("div");
+          nm.className = "mono";
+          nm.style.overflow = "hidden";
+          nm.style.textOverflow = "ellipsis";
+          nm.style.whiteSpace = "nowrap";
+          nm.textContent = item.filename;
+          var sz = document.createElement("div");
+          sz.className = "muted mono";
+          sz.style.fontSize = "11px";
+          sz.textContent = "Đã lên máy tính · " + formatBytes(item.size);
+          nameWrap.appendChild(nm);
+          nameWrap.appendChild(sz);
+
+          var actions = document.createElement("div");
+          actions.className = "cap-item-actions";
+          var replaceBtn = document.createElement("button");
+          replaceBtn.type = "button";
+          replaceBtn.className = "btn btn-sm";
+          replaceBtn.textContent = "Chụp thay";
+          replaceBtn.addEventListener("click", function () {
+            state.replaceItemId = item.id;
+            try { byId("cam").click(); } catch (e) {}
+          });
+          var undoBtn = document.createElement("button");
+          undoBtn.type = "button";
+          undoBtn.className = "btn btn-sm btn-ghost";
+          undoBtn.textContent = "Thu hồi";
+          undoBtn.style.color = "var(--error)";
+          undoBtn.addEventListener("click", function () {
+            undoBtn.disabled = true;
+            fetch(COMPANION_URL + "/captures/" + encodeURIComponent(active.captureId) + "/items/" + encodeURIComponent(item.id), {
+              method: "DELETE"
+            }).then(function (r) { return r.json(); }).then(function (json) {
+              if (json && json.capture) {
+                applyCaptureUpdate(json.capture);
+              }
+            }).catch(function () {
+              undoBtn.disabled = false;
+            });
+          });
+          actions.appendChild(replaceBtn);
+          actions.appendChild(undoBtn);
+          card.appendChild(nameWrap);
+          card.appendChild(actions);
+          itemsList.appendChild(card);
+        })(items[ii]);
+      }
+    } else {
+      itemsList.innerHTML = "";
+      if (state.captureDoneNotice) {
+        statusCard.className = "cap-active-card is-done";
+        statusCard.innerHTML = "";
+        var dt = document.createElement("div");
+        dt.style.fontWeight = "700";
+        dt.style.fontSize = "13px";
+        dt.textContent = state.captureDoneNotice;
+        statusCard.appendChild(dt);
+      } else {
+        statusCard.className = "hidden";
+      }
+      if (list.length > 1) {
+        emptyCard.className = "hidden";
+        controls.className = "hidden";
+      } else {
+        emptyCard.className = "";
+        controls.className = "hidden";
+      }
+    }
+  }
+
+  function applyCaptureUpdate(updated) {
+    if (!updated) return;
+    var list = state.openCaptures || [];
+    var next = [];
+    var found = false;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].captureId === updated.captureId) {
+        found = true;
+        if (updated.state === "open") next.push(updated);
+      } else {
+        next.push(list[i]);
+      }
+    }
+    if (!found && updated.state === "open") next.unshift(updated);
+    state.openCaptures = next;
+    if (updated.state !== "open" && state.selectedCaptureId === updated.captureId) {
+      state.selectedCaptureId = null;
+      state.replaceItemId = null;
+      state.captureDoneNotice = updated.state === "submitted"
+        ? "✓ Đã nộp bài — sẵn sàng cho câu tiếp theo."
+        : "Đã đóng lượt chụp.";
+    }
+    renderCaptureUI();
+  }
+
+  function applyCaptureListPayload(payload) {
+    if (!payload) return;
+    var incoming = Array.isArray(payload.captures) ? payload.captures : [];
+    state.openCaptures = incoming;
+    if (payload.watched && payload.watched.state && payload.watched.state !== "open") {
+      if (state.lockedCaptureId === payload.watched.captureId || state.selectedCaptureId === payload.watched.captureId) {
+        state.captureDoneNotice = payload.watched.state === "submitted"
+          ? "✓ Đã nộp bài — sẵn sàng cho câu tiếp theo."
+          : "Đã đóng lượt chụp.";
+        state.selectedCaptureId = null;
+        state.replaceItemId = null;
+      }
+    }
+    if (state.selectedCaptureId) {
+      var stillOpen = false;
+      for (var i = 0; i < incoming.length; i++) {
+        if (incoming[i].captureId === state.selectedCaptureId) stillOpen = true;
+      }
+      if (!stillOpen) {
+        state.selectedCaptureId = null;
+        state.replaceItemId = null;
+      }
+    }
+    if (!state.selectedCaptureId && state.lockedCaptureId) {
+      for (var j = 0; j < incoming.length; j++) {
+        if (incoming[j].captureId === state.lockedCaptureId) {
+          state.selectedCaptureId = state.lockedCaptureId;
+          state.captureDoneNotice = null;
+          break;
+        }
+      }
+    }
+    if (incoming.length > 0 && state.selectedCaptureId) {
+      state.captureDoneNotice = null;
+    }
+    renderCaptureUI();
+  }
+
+  function startCaptureStream() {
+    var watchId = state.lockedCaptureId || "";
+    try {
+      fetch(COMPANION_URL + "/captures", { cache: "no-store" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (json) { if (json) applyCaptureListPayload(json); })
+        .catch(function () {});
+    } catch (e) {}
+
+    if (typeof EventSource === "undefined") {
+      setInterval(function () {
+        fetch(COMPANION_URL + "/captures", { cache: "no-store" })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (json) { if (json) applyCaptureListPayload(json); })
+          .catch(function () {});
+      }, 2000);
+      return;
+    }
+    try {
+      var url = COMPANION_URL + "/captures/stream" + (watchId ? ("?captureId=" + encodeURIComponent(watchId)) : "");
+      var es = new EventSource(url);
+      state.captureEventSource = es;
+      es.onmessage = function (ev) {
+        try {
+          var parsed = JSON.parse(ev.data);
+          applyCaptureListPayload(parsed);
+        } catch (e) {}
+      };
+      es.onerror = function () {};
+      window.addEventListener("pagehide", function () {
+        try { es.close(); } catch (e) {}
+      });
+    } catch (e) {}
+  }
+
+  function uploadOne(file, entry, captureTargetId, replaceItemId) {
     return normalizeImage(file)
       .then(function (payload) {
         var sizeLabel = formatBytes(payload.size);
         var t0 = Date.now();
         entry.stateEl.textContent = "Uploading " + sizeLabel + "...";
         entry.stateEl.className = "state muted mono";
-        return sendBinaryUpload(UPLOAD_URL, payload, function (pct) {
+        var targetUrl = captureTargetId
+          ? (COMPANION_URL + "/captures/" + encodeURIComponent(captureTargetId) + "/upload?name=" + encodeURIComponent(file.name || "photo.jpg") + "&mime=" + encodeURIComponent(payload.type || "image/jpeg") + (replaceItemId ? ("&replace=" + encodeURIComponent(replaceItemId)) : ""))
+          : UPLOAD_URL;
+        return sendBinaryUpload(targetUrl, payload, function (pct) {
           entry.stateEl.textContent = pct >= 99
             ? ("Saving " + sizeLabel + "...")
             : ("Uploading " + sizeLabel + " · " + pct + "%");
-        }).then(function () {
+        }).then(function (json) {
           var sec = Math.max(0.1, (Date.now() - t0) / 1000).toFixed(1);
           entry.stateEl.className = "state ok mono";
-          entry.stateEl.textContent = "Sent (" + sizeLabel + " · " + sec + "s)";
+          entry.stateEl.textContent = captureTargetId
+            ? ((replaceItemId ? "Đã thay ảnh (" : "Đã lên nháp (") + sizeLabel + " · " + sec + "s)")
+            : ("Sent (" + sizeLabel + " · " + sec + "s)");
+          if (json && json.capture) {
+            applyCaptureUpdate(json.capture);
+            try {
+              if (entry.row && entry.row.parentNode) entry.row.parentNode.removeChild(entry.row);
+            } catch (e) {}
+          }
         });
       })
       .catch(function (err) {
@@ -3465,7 +3775,7 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
     while (inFlight < CONCURRENCY && pending.length > 0) {
       var job = pending.shift();
       inFlight++;
-      uploadOne(job.file, job.entry).finally(function () {
+      uploadOne(job.file, job.entry, job.captureId, job.replaceItemId).finally(function () {
         inFlight--;
         drainQueue();
       });
@@ -3475,10 +3785,24 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
   function handleSelect(input) {
     var files = Array.from(input.files || []);
     input.value = "";
+    var active = findSelectedCapture();
+    var targetCaptureId = active ? active.captureId : null;
+    var replaceId = state.replaceItemId;
+    state.replaceItemId = null;
     for (var i = 0; i < files.length; i++) {
-      pending.push({ file: files[i], entry: addRow(files[i].name) });
+      pending.push({
+        file: files[i],
+        entry: addRow(files[i].name),
+        captureId: targetCaptureId,
+        replaceItemId: (i === 0 ? replaceId : null)
+      });
     }
     drainQueue();
+  }
+
+  var goChatBtn = byId("cap-go-chat");
+  if (goChatBtn) {
+    goChatBtn.addEventListener("click", function () { activateTab("exam"); });
   }
 
   cam.addEventListener("change", function () { handleSelect(cam); });
@@ -3547,6 +3871,12 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
   } else {
     loadCompanionState(false);
   }
+  state.lockedCaptureId = readInitialCaptureParam();
+  if (state.lockedCaptureId) {
+    state.selectedCaptureId = state.lockedCaptureId;
+  }
+  renderCaptureUI();
+  startCaptureStream();
   startPresenceStream();
   sendPresence(state.activeTab || "photo");
   setInterval(function () { sendPresence(); }, 10000);

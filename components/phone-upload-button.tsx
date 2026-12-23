@@ -8,6 +8,8 @@ import {
 	encodeQrMatrix,
 	qrSvgPath,
 	type AttachmentUploadResult,
+	type PhoneCaptureDockKind,
+	type PhoneCaptureInfo,
 	type PhoneTunnelStatus,
 	type PhoneUploadEntry,
 	type PhoneUploadPollResponse,
@@ -18,6 +20,7 @@ import { HostDialog } from "@/components/host-dialog";
 import { INSERT_FILE_PATHS_EVENT } from "@/components/path-input";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/hint";
+import type { LearnerImageClipboard } from "@/components/learner-image-clipboard";
 
 const POLL_INTERVAL_MS = 700;
 const CURSOR_STORAGE_PREFIX = "lh:phone-cursor:";
@@ -154,20 +157,230 @@ function stopSessionRequest(sessionId: string): void {
 	}).catch(() => {});
 }
 
+function appendCaptureParam(url: string, captureId: string | null): string {
+	if (!url || !captureId) return url;
+	return `${url}${url.includes("?") ? "&" : "?"}capture=${encodeURIComponent(captureId)}`;
+}
+
+function isImageMime(mimeType: string | undefined): boolean {
+	return Boolean(mimeType && /^image\/(?:png|jpe?g|webp|gif)$/i.test(mimeType.trim()));
+}
+
+function closeCaptureRequest(captureId: string, reason: "submitted" | "cancelled"): void {
+	if (!captureId || typeof fetch !== "function") return;
+	void fetch(`/api/attachments/phone/capture/${encodeURIComponent(captureId)}?reason=${reason}`, {
+		method: "DELETE",
+		keepalive: true,
+	}).catch(() => {});
+}
+
+function removeCaptureItemRequest(captureId: string, itemId: string): void {
+	if (!captureId || !itemId || typeof fetch !== "function") return;
+	void fetch(
+		`/api/attachments/phone/capture/${encodeURIComponent(captureId)}?itemId=${encodeURIComponent(itemId)}`,
+		{ method: "DELETE", keepalive: true },
+	).catch(() => {});
+}
+
 export function PhoneUploadButton({
 	editorRef,
+	clipboard,
+	chatId = null,
+	sessionLabel,
+	dockKind = "composer",
 	compact = false,
 	disabled = false,
 }: {
 	editorRef: RefObject<HTMLDivElement | null>;
+	clipboard?: LearnerImageClipboard;
+	chatId?: string | null;
+	sessionLabel?: string;
+	dockKind?: PhoneCaptureDockKind;
 	compact?: boolean;
 	disabled?: boolean;
 }) {
+	const captureMode = Boolean(clipboard);
 	const [open, setOpen] = useState(false);
 	const [bgSessionId, setBgSessionId] = useState<string | null>(() => getActiveCoordinatorSession());
+	const [activeCapture, setActiveCapture] = useState<PhoneCaptureInfo | null>(null);
+	const activeCaptureIdRef = useRef<string | null>(null);
+	const syncedCaptureItemsRef = useRef<Set<string>>(new Set());
+	const downloadingCaptureItemsRef = useRef<Set<string>>(new Set());
+	const nonImageInsertedRef = useRef<Set<string>>(new Set());
 	const prewarmRequestedRef = useRef(false);
 
+	activeCaptureIdRef.current = activeCapture?.state === "open" ? activeCapture.captureId : null;
+
+	const resetCaptureRefs = useCallback(() => {
+		syncedCaptureItemsRef.current.clear();
+		downloadingCaptureItemsRef.current.clear();
+		nonImageInsertedRef.current.clear();
+	}, []);
+
+	const applyCaptureSnapshot = useCallback(
+		(next: PhoneCaptureInfo | null) => {
+			if (!clipboard) return;
+			if (!next || next.state !== "open") {
+				setActiveCapture(null);
+				resetCaptureRefs();
+				return;
+			}
+			setActiveCapture(next);
+			const nextIds = new Set(next.items.map((item) => item.id));
+			// Sync phone-side Undo / Thu hồi -> remove from desktop LearnerImageStrip immediately.
+			for (const knownId of [...syncedCaptureItemsRef.current]) {
+				if (!nextIds.has(knownId)) {
+					syncedCaptureItemsRef.current.delete(knownId);
+					clipboard.removeExternal(knownId);
+				}
+			}
+			// Sync newly added or replaced items from phone -> native File in LearnerImageStrip (or path for PDFs).
+			for (const item of next.items) {
+				if (syncedCaptureItemsRef.current.has(item.id) || downloadingCaptureItemsRef.current.has(item.id)) {
+					continue;
+				}
+				if (!isImageMime(item.mimeType)) {
+					if (!nonImageInsertedRef.current.has(item.id)) {
+						nonImageInsertedRef.current.add(item.id);
+						syncedCaptureItemsRef.current.add(item.id);
+						insertPathsIntoEditor(editorRef, [item.path]);
+					}
+					continue;
+				}
+				downloadingCaptureItemsRef.current.add(item.id);
+				const downloadUrl = `/api/attachments/phone/capture/${encodeURIComponent(next.captureId)}?itemId=${encodeURIComponent(item.id)}&download=1`;
+				void fetch(downloadUrl)
+					.then(async (res) => {
+						if (!res.ok) return null;
+						const blob = await res.blob();
+						if (!blob.size) return null;
+						return new File([blob], item.filename || "photo.jpg", {
+							type: item.mimeType || blob.type || "image/jpeg",
+						});
+					})
+					.then((file) => {
+						if (!file) return;
+						if (activeCaptureIdRef.current !== next.captureId) return;
+						syncedCaptureItemsRef.current.add(item.id);
+						if (item.replacedItemId) {
+							syncedCaptureItemsRef.current.delete(item.replacedItemId);
+							clipboard.replaceExternal(item.replacedItemId, item.id, file);
+						} else {
+							clipboard.upsertExternal(item.id, file);
+						}
+					})
+					.catch(() => {})
+					.finally(() => {
+						downloadingCaptureItemsRef.current.delete(item.id);
+					});
+			}
+		},
+		[clipboard, editorRef, resetCaptureRefs],
+	);
+
+	// 2-way sync: desktop thumbnail × button -> remove from capture on server (updates phone instantly).
+	// Auto-close: desktop submission accepted -> close capture with reason="submitted" (phone flips to Done).
 	useEffect(() => {
+		if (!clipboard) return;
+		const offRemove = clipboard.draft.onExternalRemove((externalKey) => {
+			const capId = activeCaptureIdRef.current;
+			if (!capId) return;
+			syncedCaptureItemsRef.current.delete(externalKey);
+			removeCaptureItemRequest(capId, externalKey);
+		});
+		const offAccepted = clipboard.draft.onAccepted(() => {
+			const capId = activeCaptureIdRef.current;
+			if (!capId) return;
+			activeCaptureIdRef.current = null;
+			setActiveCapture(null);
+			resetCaptureRefs();
+			closeCaptureRequest(capId, "submitted");
+		});
+		return () => {
+			offRemove();
+			offAccepted();
+		};
+	}, [clipboard, resetCaptureRefs]);
+
+	// Keep the active capture synchronized in real time via SSE (fallback poll if EventSource missing).
+	const openCaptureId = activeCapture?.state === "open" ? activeCapture.captureId : null;
+	useEffect(() => {
+		if (!captureMode || !openCaptureId || typeof fetch !== "function") return;
+		let disposed = false;
+		let es: EventSource | null = null;
+		let fallbackTimer: ReturnType<typeof setInterval> | null = null;
+
+		const pollOnce = () => {
+			void fetch(`/api/attachments/phone/capture/${encodeURIComponent(openCaptureId)}`, { cache: "no-store" })
+				.then(async (res) => {
+					if (disposed) return;
+					if (res.status === 404) {
+						applyCaptureSnapshot(null);
+						return;
+					}
+					if (!res.ok) return;
+					const data = (await res.json()) as { capture?: PhoneCaptureInfo | null };
+					applyCaptureSnapshot(data.capture ?? null);
+				})
+				.catch(() => {});
+		};
+
+		if (typeof EventSource !== "undefined") {
+			try {
+				es = new EventSource(`/api/attachments/phone/capture/${encodeURIComponent(openCaptureId)}?stream=1`);
+				es.onmessage = (event) => {
+					if (disposed) return;
+					try {
+						const parsed = JSON.parse(event.data) as { capture?: PhoneCaptureInfo | null };
+						applyCaptureSnapshot(parsed.capture ?? null);
+					} catch {
+						// ignore malformed event
+					}
+				};
+				es.onerror = () => {
+					if (!fallbackTimer && !disposed) {
+						fallbackTimer = setInterval(pollOnce, 1500);
+					}
+				};
+				es.onopen = () => {
+					if (fallbackTimer) {
+						clearInterval(fallbackTimer);
+						fallbackTimer = null;
+					}
+				};
+			} catch {
+				fallbackTimer = setInterval(pollOnce, 1500);
+			}
+		} else {
+			fallbackTimer = setInterval(pollOnce, 1200);
+		}
+
+		return () => {
+			disposed = true;
+			es?.close();
+			if (fallbackTimer) clearInterval(fallbackTimer);
+		};
+	}, [captureMode, openCaptureId, applyCaptureSnapshot]);
+
+	// Alt+P opens phone capture directly for this dock.
+	useEffect(() => {
+		if (!captureMode || disabled || typeof window === "undefined") return;
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+			if (event.key.toLowerCase() !== "p") return;
+			const target = event.target as HTMLElement | null;
+			const editor = editorRef.current;
+			if (editor && target && (target === editor || editor.contains(target) || target.closest("form")?.contains(editor))) {
+				event.preventDefault();
+				setOpen(true);
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [captureMode, disabled, editorRef]);
+
+	useEffect(() => {
+		if (captureMode) return;
 		const sync = () => {
 			setBgSessionId(getActiveCoordinatorSession());
 		};
@@ -176,7 +389,7 @@ export function PhoneUploadButton({
 		return () => {
 			coordinator.listeners.delete(sync);
 		};
-	}, []);
+	}, [captureMode]);
 
 	useEffect(() => {
 		if (disabled || bgSessionId || globalPrewarmRequested || prewarmRequestedRef.current || typeof fetch !== "function") return;
@@ -191,9 +404,9 @@ export function PhoneUploadButton({
 		}).catch(() => {});
 	}, [disabled, bgSessionId]);
 
-	// Keep polling received camera uploads quietly in the background across dock transitions.
+	// Legacy background polling only when no native `clipboard` prop is provided.
 	useEffect(() => {
-		if (open || !bgSessionId || disabled || typeof fetch !== "function") return;
+		if (captureMode || open || !bgSessionId || disabled || typeof fetch !== "function") return;
 		let cancelled = false;
 		const sessionId = bgSessionId;
 		const pollBackground = async () => {
@@ -230,11 +443,19 @@ export function PhoneUploadButton({
 			cancelled = true;
 			clearInterval(timer);
 		};
-	}, [open, bgSessionId, disabled, editorRef]);
+	}, [captureMode, open, bgSessionId, disabled, editorRef]);
+
+	const indicatorLit = captureMode ? Boolean(openCaptureId) : Boolean(bgSessionId);
+	const captureCount = activeCapture?.state === "open" ? activeCapture.items.length : 0;
+	const buttonHint = captureMode
+		? (openCaptureId
+			? `Đang chờ ảnh từ điện thoại${captureCount > 0 ? ` (${captureCount} ảnh)` : ""} · Alt+P`
+			: "Gọi camera điện thoại cho ô này (Alt+P)")
+		: (bgSessionId ? "Phone Companion connected (runs in background)" : "Upload photos from phone");
 
 	return (
 		<>
-			<Hint label={bgSessionId ? "Phone Companion connected (runs in background)" : "Upload photos from phone"}>
+			<Hint label={buttonHint}>
 				<button
 					type="button"
 					data-testid="phone-upload"
@@ -249,12 +470,17 @@ export function PhoneUploadButton({
 					)}
 				>
 					<SmartphoneIcon className="size-4" aria-hidden />
-					{bgSessionId && !disabled && (
+					{indicatorLit && !disabled && (
 						<span
 							data-testid="phone-connected-dot"
-							className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-success ring-1 ring-background"
+							className={cn(
+								"absolute flex items-center justify-center rounded-full bg-success text-[9px] font-bold leading-none text-background ring-1 ring-background",
+								captureMode && captureCount > 0 ? "right-0.5 top-0.5 h-3.5 min-w-3.5 px-1" : "right-1.5 top-1.5 size-1.5",
+							)}
 							aria-hidden
-						/>
+						>
+							{captureMode && captureCount > 0 ? captureCount : null}
+						</span>
 					)}
 				</button>
 			</Hint>
@@ -278,6 +504,12 @@ export function PhoneUploadButton({
 				{open && (
 					<PhoneUploadDialogBody
 						editorRef={editorRef}
+						captureMode={captureMode}
+						activeCapture={activeCapture}
+						chatId={chatId}
+						sessionLabel={sessionLabel}
+						dockKind={dockKind}
+						onCaptureSnapshot={applyCaptureSnapshot}
 						onClose={() => setOpen(false)}
 					/>
 				)}
@@ -288,9 +520,21 @@ export function PhoneUploadButton({
 
 function PhoneUploadDialogBody({
 	editorRef,
+	captureMode,
+	activeCapture,
+	chatId,
+	sessionLabel,
+	dockKind,
+	onCaptureSnapshot,
 	onClose,
 }: {
 	editorRef: RefObject<HTMLDivElement | null>;
+	captureMode: boolean;
+	activeCapture: PhoneCaptureInfo | null;
+	chatId: string | null;
+	sessionLabel?: string;
+	dockKind: PhoneCaptureDockKind;
+	onCaptureSnapshot: (capture: PhoneCaptureInfo | null) => void;
 	onClose: () => void;
 }) {
 	const [session, setSession] = useState<PhoneUploadSessionInfo | null>(null);
@@ -320,6 +564,8 @@ function PhoneUploadDialogBody({
 	const receivedCountRef = useRef(0);
 	const refreshTunnelRef = useRef(false);
 	const forceNewRef = useRef(false);
+	const activeCaptureRef = useRef<PhoneCaptureInfo | null>(activeCapture);
+	activeCaptureRef.current = activeCapture;
 
 	useEffect(() => {
 		const syncHistory = () => {
@@ -355,47 +601,95 @@ function PhoneUploadDialogBody({
 		const priorSessionId = sessionIdRef.current ?? getActiveCoordinatorSession();
 
 		try {
-			const bodyPayload: { refreshTunnel?: boolean; forceNew?: boolean } = {};
-			if (refreshTunnel) bodyPayload.refreshTunnel = true;
-			if (forceNew) bodyPayload.forceNew = true;
-			const hasBody = Object.keys(bodyPayload).length > 0;
-			const response = await fetch(
-				"/api/attachments/phone",
-				hasBody
-					? {
+			let info: PhoneUploadSessionInfo;
+			if (captureMode) {
+				const currentCapture = activeCaptureRef.current;
+				const shouldCreateCapture = forceNew || !currentCapture || currentCapture.state !== "open";
+				if (shouldCreateCapture) {
+					const response = await fetch("/api/attachments/phone/capture", {
 						method: "POST",
 						headers: { "Content-Type": "application/json" },
-						body: JSON.stringify(bodyPayload),
+						body: JSON.stringify({
+							label: sessionLabel,
+							chatId,
+							dockKind,
+							refreshTunnel,
+						}),
 						signal,
+					});
+					const payload = await response.json().catch(() => ({})) as {
+						capture?: PhoneCaptureInfo;
+						session?: Partial<PhoneUploadSessionInfo>;
+						error?: string;
+					};
+					if (!response.ok || !payload.capture || !payload.session?.sessionId || !payload.session.token || !payload.session.port) {
+						throw new Error(payload.error || "Could not start phone capture.");
 					}
-					: { method: "POST", signal },
-			);
-			const payload = await response.json().catch(() => ({})) as Partial<PhoneUploadSessionInfo> & { error?: string };
-			if (!response.ok || !payload.sessionId || !payload.token || !payload.port) {
-				throw new Error(payload.error || "Could not start phone upload server.");
+					if (signal.aborted) return;
+					if (forceNew && currentCapture?.captureId && currentCapture.captureId !== payload.capture.captureId) {
+						closeCaptureRequest(currentCapture.captureId, "cancelled");
+					}
+					info = payload.session as PhoneUploadSessionInfo;
+					onCaptureSnapshot(payload.capture);
+				} else {
+					const response = await fetch("/api/attachments/phone", {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify(refreshTunnel ? { refreshTunnel: true } : {}),
+						signal,
+					});
+					const payload = await response.json().catch(() => ({})) as Partial<PhoneUploadSessionInfo> & { error?: string };
+					if (!response.ok || !payload.sessionId || !payload.token || !payload.port) {
+						throw new Error(payload.error || "Could not load phone connection details.");
+					}
+					if (signal.aborted) return;
+					info = payload as PhoneUploadSessionInfo;
+				}
+			} else {
+				const bodyPayload: { refreshTunnel?: boolean; forceNew?: boolean } = {};
+				if (refreshTunnel) bodyPayload.refreshTunnel = true;
+				if (forceNew) bodyPayload.forceNew = true;
+				const hasBody = Object.keys(bodyPayload).length > 0;
+				const response = await fetch(
+					"/api/attachments/phone",
+					hasBody
+						? {
+							method: "POST",
+							headers: { "Content-Type": "application/json" },
+							body: JSON.stringify(bodyPayload),
+							signal,
+						}
+						: { method: "POST", signal },
+				);
+				const payload = await response.json().catch(() => ({})) as Partial<PhoneUploadSessionInfo> & { error?: string };
+				if (!response.ok || !payload.sessionId || !payload.token || !payload.port) {
+					throw new Error(payload.error || "Could not start phone upload server.");
+				}
+				if (signal.aborted) return;
+				info = payload as PhoneUploadSessionInfo;
 			}
-			if (signal.aborted) return;
-			const info = payload as PhoneUploadSessionInfo;
-			if (forceNew) {
+			if (forceNew && !captureMode) {
 				clearCoordinatorSession(priorSessionId);
 				clearCoordinatorSession(info.sessionId);
 			}
 			const nextLan = info.defaultAddress ?? info.addresses[0]?.address ?? "";
 			sessionIdRef.current = info.sessionId;
-			setActiveCoordinatorSession(info.sessionId);
-			const existingHistory = coordinator.historyBySession.get(info.sessionId) ?? [];
-			setSessionHistory(existingHistory);
-			// If resuming a long-lived session after a page reload, populate earlier-session list silently without auto-inserting old photos.
-			const cursor = getConsumedCursor(info.sessionId);
-			if (cursor > 0 && existingHistory.length < cursor && !coordinator.backfilledSessions.has(info.sessionId)) {
-				coordinator.backfilledSessions.add(info.sessionId);
-				void fetch(`/api/attachments/phone?sessionId=${encodeURIComponent(info.sessionId)}&since=0`, { signal })
-					.then(async (res) => (res.ok ? (await res.json() as PhoneUploadPollResponse) : null))
-					.then((backfill) => {
-						if (!backfill?.active || !backfill.uploads.length) return;
-						recordSessionUploads(info.sessionId, backfill.uploads);
-					})
-					.catch(() => {});
+			if (!captureMode) {
+				setActiveCoordinatorSession(info.sessionId);
+				const existingHistory = coordinator.historyBySession.get(info.sessionId) ?? [];
+				setSessionHistory(existingHistory);
+				// If resuming a long-lived session after a page reload, populate earlier-session list silently without auto-inserting old photos.
+				const cursor = getConsumedCursor(info.sessionId);
+				if (cursor > 0 && existingHistory.length < cursor && !coordinator.backfilledSessions.has(info.sessionId)) {
+					coordinator.backfilledSessions.add(info.sessionId);
+					void fetch(`/api/attachments/phone?sessionId=${encodeURIComponent(info.sessionId)}&since=0`, { signal })
+						.then(async (res) => (res.ok ? (await res.json() as PhoneUploadPollResponse) : null))
+						.then((backfill) => {
+							if (!backfill?.active || !backfill.uploads.length) return;
+							recordSessionUploads(info.sessionId, backfill.uploads);
+						})
+						.catch(() => {});
+				}
 			}
 			setSession(info);
 			setSelectedAddress(nextLan);
@@ -420,7 +714,7 @@ function PhoneUploadDialogBody({
 		} finally {
 			if (!signal.aborted) setLoading(false);
 		}
-	}, []);
+	}, [captureMode, sessionLabel, chatId, dockKind, onCaptureSnapshot]);
 
 	useEffect(() => {
 		const abort = new AbortController();
@@ -432,6 +726,13 @@ function PhoneUploadDialogBody({
 	}, [startSession, reloadNonce]);
 
 	const disconnectSession = () => {
+		if (captureMode) {
+			const capId = activeCapture?.captureId;
+			if (capId) closeCaptureRequest(capId, "cancelled");
+			onCaptureSnapshot(null);
+			onClose();
+			return;
+		}
 		const activeId = sessionIdRef.current ?? getActiveCoordinatorSession();
 		sessionIdRef.current = null;
 		clearCoordinatorSession(activeId);
@@ -481,6 +782,7 @@ function PhoneUploadDialogBody({
 				if (data.namedTunnelUrl !== undefined) setNamedTunnelUrl(data.namedTunnelUrl);
 				if (data.namedTunnelStatus !== undefined) setNamedTunnelStatus(data.namedTunnelStatus);
 				if (data.passwordLoginActive !== undefined) setPasswordLoginActive(Boolean(data.passwordLoginActive));
+				if (captureMode) return;
 				const latestCursor = getConsumedCursor(sessionId);
 				const freshUploads = data.uploads.filter((item) => item.index >= latestCursor);
 				if (data.uploads.length > 0) recordSessionUploads(sessionId, data.uploads);
@@ -505,7 +807,7 @@ function PhoneUploadDialogBody({
 			cancelled = true;
 			clearInterval(timer);
 		};
-	}, [session, editorRef]);
+	}, [session, editorRef, captureMode]);
 
 	const hasNamed = Boolean(namedTunnelUrl);
 	const effectiveQuickStatus: PhoneTunnelStatus = hasNamed
@@ -558,19 +860,21 @@ function PhoneUploadDialogBody({
 		}
 	}, [namedTunnelUrl]);
 
+	const activeCaptureId = captureMode && activeCapture?.state === "open" ? activeCapture.captureId : null;
 	const activeUrl = useMemo(() => {
 		if (!session) return "";
+		let raw = "";
 		if (useNamed && namedTunnelUrl) {
-			return passwordLoginActive && !useQuickTokenLink
+			raw = passwordLoginActive && !useQuickTokenLink
 				? `${namedTunnelUrl.replace(/\/+$/, "")}/mobile`
 				: buildPhoneTunnelUploadUrl(namedTunnelUrl, session.token);
+		} else if (useTunnel) {
+			raw = hasReadyTunnel && effectiveQuickUrl ? buildPhoneTunnelUploadUrl(effectiveQuickUrl, session.token) : "";
+		} else if (selectedAddress) {
+			raw = buildPhoneUploadUrl(selectedAddress, session.port, session.token);
 		}
-		if (useTunnel) {
-			return hasReadyTunnel && effectiveQuickUrl ? buildPhoneTunnelUploadUrl(effectiveQuickUrl, session.token) : "";
-		}
-		if (!selectedAddress) return "";
-		return buildPhoneUploadUrl(selectedAddress, session.port, session.token);
-	}, [session, useNamed, namedTunnelUrl, passwordLoginActive, useQuickTokenLink, useTunnel, hasReadyTunnel, effectiveQuickUrl, selectedAddress]);
+		return appendCaptureParam(raw, activeCaptureId);
+	}, [session, useNamed, namedTunnelUrl, passwordLoginActive, useQuickTokenLink, useTunnel, hasReadyTunnel, effectiveQuickUrl, selectedAddress, activeCaptureId]);
 
 	const qr = useMemo(() => {
 		if (!activeUrl) return null;
@@ -615,9 +919,15 @@ function PhoneUploadDialogBody({
 		<div className="flex flex-col gap-3.5">
 			<div className="flex items-start justify-between gap-3">
 				<div>
-					<h2 className="text-base font-semibold leading-tight">ChronoHarness Mobile Companion</h2>
+					<h2 className="text-base font-semibold leading-tight">
+						{captureMode ? "Chụp ảnh cho ô này" : "ChronoHarness Mobile Companion"}
+					</h2>
 					<p className="mt-1 text-xs text-muted-foreground">
-						Scan with your phone camera (4G/5G, any Wi-Fi, or local network) to upload work photos, review due FSRS-6 flashcards, and track Exam Prep.
+						{captureMode
+							? (activeCapture
+								? `Đang chờ ảnh cho "${activeCapture.label}" — nếu điện thoại đang mở /mobile sẽ tự hiện nút Chụp ngay.`
+								: "Quét QR để gửi ảnh thẳng vào khung nháp của câu hỏi này (gửi bài xong tự đóng sạch).")
+							: "Scan with your phone camera (4G/5G, any Wi-Fi, or local network) to upload work photos, review due FSRS-6 flashcards, and track Exam Prep."}
 					</p>
 				</div>
 				<button
@@ -878,7 +1188,31 @@ function PhoneUploadDialogBody({
 				</div>
 			)}
 
-			{(received.length > 0 || earlierUploads.length > 0) && (
+			{captureMode && activeCapture && activeCapture.items.length > 0 && (
+				<div data-testid="phone-capture-items" className="max-h-32 space-y-1 overflow-y-auto rounded-lg border border-border/70 bg-muted/20 p-2.5">
+					<div className="text-xs font-medium text-foreground">
+						Ảnh trong nháp ({activeCapture.items.length})
+					</div>
+					{activeCapture.items.map((item) => (
+						<div key={item.id} className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+							<span className="truncate font-mono">{item.filename}</span>
+							<div className="flex shrink-0 items-center gap-2">
+								<span>{formatBytes(item.size)}</span>
+								<button
+									type="button"
+									aria-label={`Remove ${item.filename}`}
+									onClick={() => removeCaptureItemRequest(activeCapture.captureId, item.id)}
+									className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+								>
+									<XIcon className="size-3" aria-hidden />
+								</button>
+							</div>
+						</div>
+					))}
+				</div>
+			)}
+
+			{!captureMode && (received.length > 0 || earlierUploads.length > 0) && (
 				<div className="space-y-2">
 					{received.length > 0 && (
 						<div data-testid="phone-upload-received" className="max-h-32 space-y-1 overflow-y-auto rounded-lg border border-border/70 bg-muted/20 p-2.5">
@@ -973,20 +1307,22 @@ function PhoneUploadDialogBody({
 
 			<div className="space-y-1.5 pt-1">
 				<p className="text-[11px] text-muted-foreground">
-					Closing this dialog keeps your phone connected in the background.
+					{captureMode
+						? "Đóng popup để gõ tiếp — lượt chụp vẫn mở đến khi bạn Gửi bài hoặc bấm Hủy lượt."
+						: "Closing this dialog keeps your phone connected in the background."}
 				</p>
 				<div className="flex items-center justify-between gap-2">
 					<Button
 						type="button"
 						variant="ghost"
 						size="sm"
-						disabled={!session?.sessionId}
+						disabled={captureMode ? !activeCapture : !session?.sessionId}
 						onClick={disconnectSession}
 						className="text-muted-foreground hover:bg-error/10 hover:text-error"
-						title="Close phone companion server and invalidate the current QR link"
+						title={captureMode ? "Đóng lượt chụp ảnh cho ô này" : "Close phone companion server and invalidate the current QR link"}
 					>
 						<PowerIcon className="size-3.5" aria-hidden />
-						Disconnect
+						{captureMode ? "Hủy lượt" : "Disconnect"}
 					</Button>
 					<div className="flex items-center gap-2">
 						<Button
@@ -1003,7 +1339,9 @@ function PhoneUploadDialogBody({
 							New code
 						</Button>
 						<Button type="button" size="sm" onClick={onClose}>
-							{received.length > 0 ? `Done (${received.length})` : "Done"}
+							{captureMode
+								? (activeCapture && activeCapture.items.length > 0 ? `Done (${activeCapture.items.length})` : "Done")
+								: (received.length > 0 ? `Done (${received.length})` : "Done")}
 						</Button>
 					</div>
 				</div>

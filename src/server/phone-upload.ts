@@ -34,6 +34,14 @@ import {
 import { buildMobileHtml, resolveMobileAsset } from "./phone-mobile-ui.ts";
 import { sendCompressedPayload } from "./http-compression.ts";
 import {
+	addPhoneCaptureItem,
+	getPhoneCapture,
+	listOpenPhoneCaptures,
+	removePhoneCaptureItem,
+	subscribePhoneCapture,
+	subscribePhoneCaptureList,
+} from "./phone-capture.ts";
+import {
 	attachRemotePresenceStream,
 	getActivePresenceStreamCount,
 	inferMobileTabActivity,
@@ -2096,6 +2104,163 @@ function dispatchPhoneCompanionRoutes(
 				sendJson(res, 400, { error: "Invalid new session payload" });
 			}
 		})();
+		return;
+	}
+
+	if (req.method === "GET" && segments.length === 4 && segments[2] === "companion" && segments[3] === "captures") {
+		touchIfReal();
+		sendJson(res, 200, { captures: listOpenPhoneCaptures() }, req);
+		return;
+	}
+
+	if (
+		req.method === "GET" &&
+		segments.length === 5 &&
+		segments[2] === "companion" &&
+		segments[3] === "captures" &&
+		segments[4] === "stream"
+	) {
+		const watchCaptureId = (url.searchParams.get("captureId") ?? "").trim();
+		res.socket?.setNoDelay?.(true);
+		res.socket?.setTimeout?.(0);
+		res.setTimeout?.(0);
+		res.writeHead(200, {
+			"Content-Type": "text/event-stream; charset=utf-8",
+			"Cache-Control": "no-cache, no-transform",
+			Connection: "keep-alive",
+			"X-Accel-Buffering": "no",
+		});
+		res.flushHeaders?.();
+		touchIfReal();
+
+		let closed = false;
+		const pushList = () => {
+			if (closed || res.writableEnded || res.destroyed) return;
+			try {
+				const payload = {
+					captures: listOpenPhoneCaptures(),
+					...(watchCaptureId ? { watched: getPhoneCapture(watchCaptureId) } : {}),
+				};
+				res.write(`data: ${JSON.stringify(payload)}\n\n`);
+			} catch {
+				cleanup();
+			}
+		};
+		const unsubList = subscribePhoneCaptureList(pushList);
+		const unsubWatch = watchCaptureId ? subscribePhoneCapture(watchCaptureId, pushList) : () => {};
+		const keepalive = setInterval(() => {
+			if (closed || res.writableEnded || res.destroyed) return;
+			try {
+				res.write(": keepalive\n\n");
+			} catch {
+				cleanup();
+			}
+		}, 15_000);
+		keepalive.unref?.();
+
+		const cleanup = () => {
+			if (closed) return;
+			closed = true;
+			clearInterval(keepalive);
+			unsubList();
+			unsubWatch();
+		};
+		pushList();
+		req.on("close", cleanup);
+		res.on("close", cleanup);
+		res.on("error", cleanup);
+		return;
+	}
+
+	if (
+		req.method === "GET" &&
+		segments.length === 5 &&
+		segments[2] === "companion" &&
+		segments[3] === "captures" &&
+		segments[4] !== "stream"
+	) {
+		const captureId = decodeURIComponent(segments[4]!);
+		const capture = getPhoneCapture(captureId);
+		if (!capture) {
+			sendJson(res, 404, { error: "Capture not found" }, req);
+			return;
+		}
+		touchIfReal();
+		sendJson(res, 200, { capture }, req);
+		return;
+	}
+
+	if (
+		req.method === "POST" &&
+		segments.length === 6 &&
+		segments[2] === "companion" &&
+		segments[3] === "captures" &&
+		segments[5] === "upload"
+	) {
+		const captureId = decodeURIComponent(segments[4]!);
+		void (async () => {
+			try {
+				const bytes = await readRequestBytes(req, MAX_ATTACHMENT_FILE_BYTES);
+				const headerName = typeof req.headers["x-filename"] === "string" ? req.headers["x-filename"] : undefined;
+				const originalName = url.searchParams.get("name") ?? headerName;
+				const contentType = url.searchParams.get("mime")
+					?? (typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : undefined);
+				const replaceItemId = url.searchParams.get("replace")?.trim() || undefined;
+				const existing = getPhoneCapture(captureId);
+				if (!existing) {
+					sendJson(res, 404, { error: "Lượt chụp này đã đóng hoặc hết hạn." }, req);
+					return;
+				}
+				if (existing.state !== "open") {
+					sendJson(res, 410, {
+						error: existing.state === "submitted" ? "Bài này đã được nộp." : "Lượt chụp này đã kết thúc.",
+					}, req);
+					return;
+				}
+				const saved = saveAttachmentFile(bytes, {
+					prefix: "phone",
+					attachmentsDir: session.attachmentsDir,
+					originalName,
+					mimeType: contentType,
+				});
+				const added = addPhoneCaptureItem(captureId, saved, { replaceItemId });
+				if (!added.ok) {
+					sendJson(res, added.status, { error: added.error }, req);
+					return;
+				}
+				touchIfReal();
+				sendJson(res, 200, {
+					ok: true,
+					item: added.item,
+					capture: added.capture,
+				}, req);
+			} catch (err) {
+				if (err instanceof AttachmentError) {
+					sendJson(res, err.status, { error: err.message }, req);
+					return;
+				}
+				sendJson(res, 500, { error: "Failed to save capture photo" }, req);
+			}
+		})();
+		return;
+	}
+
+	if (
+		req.method === "DELETE" &&
+		segments.length === 7 &&
+		segments[2] === "companion" &&
+		segments[3] === "captures" &&
+		segments[5] === "items"
+	) {
+		const captureId = decodeURIComponent(segments[4]!);
+		const itemId = decodeURIComponent(segments[6]!);
+		const removed = removePhoneCaptureItem(captureId, itemId);
+		if (!removed.ok) {
+			sendJson(res, removed.status, { error: removed.error }, req);
+			return;
+		}
+		touchIfReal();
+		sendJson(res, 200, { ok: true, capture: removed.capture }, req);
 		return;
 	}
 

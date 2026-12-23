@@ -39,6 +39,8 @@ export interface PracticeDockProps {
 	viewReader?: ViewReaderRef<string>;
 	/** The active problem's tool-call id (submissions target it). */
 	problemCallId: string;
+	chatId?: string | null;
+	sessionLabel?: string;
 	/** The pose's arguments — only the statement is the learner's (the
 	 *  mode badge would edge toward announcing the target; dropped). */
 	input: { statement: string };
@@ -67,7 +69,7 @@ export interface PracticeDockProps {
 	compactionRunning?: boolean;
 }
 
-export function PracticeDock({ viewReader, problemCallId, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false }: PracticeDockProps) {
+export function PracticeDock({ viewReader, problemCallId, chatId = null, sessionLabel, input, expanded, onExpand, onSubmit, onPrepareSubmission, customInput, hasPendingInput = false, preparing = false, onEscape, compactionRunning = false }: PracticeDockProps) {
 	const controller = useOptionalInteractionLayers();
 	const clipboard = useLearnerImageClipboard(Boolean(expanded && onPrepareSubmission && !customInput));
 	const rootRef = useRef<HTMLElement>(null);
@@ -218,6 +220,10 @@ export function PracticeDock({ viewReader, problemCallId, input, expanded, onExp
 					</span>
 					<PhoneUploadButton
 						editorRef={inputRef}
+						clipboard={onPrepareSubmission && !customInput ? clipboard : undefined}
+						chatId={chatId}
+						sessionLabel={sessionLabel || input.statement.slice(0, 48)}
+						dockKind="practice"
 						compact
 						disabled={compactionRunning || preparing}
 					/>

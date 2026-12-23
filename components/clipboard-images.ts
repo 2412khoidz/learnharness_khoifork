@@ -30,7 +30,7 @@ export function claimClipboardImages(event: ClipboardEvent, receive?: (files: Fi
 	return true;
 }
 
-export type ClipboardImage = { id: number; file: File };
+export type ClipboardImage = { id: number; file: File; externalKey?: string };
 
 /** In-memory only, owned alongside the eligible field's existing text draft.
  * Preview URLs belong to the mounted thumbnails, not to this draft. */
@@ -38,6 +38,22 @@ export class ClipboardImageDraft {
 	images: ClipboardImage[] = [];
 	notice = "";
 	private nextId = 0;
+	private acceptedListeners = new Set<(removedExternalKeys: string[]) => void>();
+	private removeListeners = new Set<(externalKey: string) => void>();
+
+	onAccepted(listener: (removedExternalKeys: string[]) => void): () => void {
+		this.acceptedListeners.add(listener);
+		return () => {
+			this.acceptedListeners.delete(listener);
+		};
+	}
+
+	onExternalRemove(listener: (externalKey: string) => void): () => void {
+		this.removeListeners.add(listener);
+		return () => {
+			this.removeListeners.delete(listener);
+		};
+	}
 
 	add(files: readonly File[]) {
 		const next = [...this.images];
@@ -56,17 +72,83 @@ export class ClipboardImageDraft {
 		this.notice = [...notices].join(" ");
 	}
 
-	remove(ids: ReadonlySet<number>) {
+	upsertExternal(externalKey: string, file: File): boolean {
+		if (this.images.some(image => image.externalKey === externalKey)) return false;
+		const encodedSize = (f: File) => 4 * Math.ceil(f.size / 3);
+		const size = this.images.reduce((sum, image) => sum + encodedSize(image.file), 0);
+		if (!file.size || !isSubmissionImageMimeType(file.type)) {
+			this.notice = "Paste a PNG, JPEG, WebP, or GIF image.";
+			return false;
+		}
+		if (size + encodedSize(file) >= MAX_IMPORT_BODY_BYTES) {
+			this.notice = "The pasted images are too large to submit together. Remove an image or paste a smaller one.";
+			return false;
+		}
+		this.images = [...this.images, { id: ++this.nextId, file, externalKey }];
+		this.notice = "";
+		return true;
+	}
+
+	replaceExternal(oldKey: string, newKey: string, file: File): boolean {
+		const idx = this.images.findIndex(image => image.externalKey === oldKey);
+		if (idx < 0) return this.upsertExternal(newKey, file);
+		const encodedSize = (f: File) => 4 * Math.ceil(f.size / 3);
+		const size = this.images.reduce((sum, image, i) => sum + (i === idx ? 0 : encodedSize(image.file)), 0);
+		if (!file.size || !isSubmissionImageMimeType(file.type)) {
+			this.notice = "Paste a PNG, JPEG, WebP, or GIF image.";
+			return false;
+		}
+		if (size + encodedSize(file) >= MAX_IMPORT_BODY_BYTES) {
+			this.notice = "The pasted images are too large to submit together. Remove an image or paste a smaller one.";
+			return false;
+		}
+		const next = [...this.images];
+		next[idx] = { id: ++this.nextId, file, externalKey: newKey };
+		this.images = next;
+		this.notice = "";
+		return true;
+	}
+
+	removeExternal(externalKey: string): boolean {
+		const before = this.images.length;
+		this.images = this.images.filter(image => image.externalKey !== externalKey);
+		if (this.images.length !== before) {
+			this.notice = "";
+			return true;
+		}
+		return false;
+	}
+
+	remove(ids: ReadonlySet<number>, notifyExternal = false) {
+		const removedKeys: string[] = [];
+		if (notifyExternal) {
+			for (const image of this.images) {
+				if (ids.has(image.id) && image.externalKey) removedKeys.push(image.externalKey);
+			}
+		}
 		this.images = this.images.filter(image => !ids.has(image.id));
 		this.notice = "";
+		if (notifyExternal) {
+			for (const key of removedKeys) {
+				for (const fn of this.removeListeners) fn(key);
+			}
+		}
 	}
 
 	capture(onChange: () => void) {
 		const files = this.images.map(image => image.file);
 		const ids = new Set(this.images.map(image => image.id));
-		return { files, ids, accepted: () => {
-			this.remove(ids);
-			onChange();
-		} };
+		const externalKeys = this.images
+			.filter(image => ids.has(image.id) && image.externalKey)
+			.map(image => image.externalKey!);
+		return {
+			files,
+			ids,
+			accepted: () => {
+				this.remove(ids, false);
+				onChange();
+				for (const fn of this.acceptedListeners) fn(externalKeys);
+			},
+		};
 	}
 }

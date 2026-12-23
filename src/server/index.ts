@@ -119,6 +119,18 @@ export {
 	type TunnelSpawnerCallbacks,
 } from "./phone-upload.ts";
 export {
+	addPhoneCaptureItem,
+	closePhoneCapture,
+	createPhoneCapture,
+	getPhoneCapture,
+	getPhoneCaptureItemFile,
+	listOpenPhoneCaptures,
+	PHONE_CAPTURE_TTL_MS,
+	removePhoneCaptureItem,
+	subscribePhoneCapture,
+	subscribePhoneCaptureList,
+} from "./phone-capture.ts";
+export {
 	closeWebShareSession,
 	getWebShareConfigSummary,
 	getWebShareStatus,

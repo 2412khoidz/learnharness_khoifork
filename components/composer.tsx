@@ -65,6 +65,8 @@ export function ChatSessionComposer({
 	onNext,
 	pendingInput = false,
 	clipboard,
+	chatId = null,
+	sessionLabel,
 }: {
 	busy: boolean;
 	value: string;
@@ -82,6 +84,8 @@ export function ChatSessionComposer({
 	onNext?: () => void;
 	pendingInput?: boolean;
 	clipboard?: LearnerImageClipboard;
+	chatId?: string | null;
+	sessionLabel?: string;
 }) {
 	const [draft, setDraft] = useState(value);
 	useLayoutEffect(() => { setDraft(value); }, [revision, value]);
@@ -107,6 +111,8 @@ export function ChatSessionComposer({
 			nextProblem={nextProblem}
 			onNext={onNext}
 			clipboard={clipboard}
+			chatId={chatId}
+			sessionLabel={sessionLabel}
 		/>
 	);
 }
@@ -130,6 +136,8 @@ export function Composer({
 	defaultDropTarget = true,
 	fileInsertion = true,
 	clipboard,
+	chatId = null,
+	sessionLabel,
 }: {
 	busy: boolean;
 	value: string;
@@ -165,6 +173,8 @@ export function Composer({
 	/** Learner composers paste by default. Chat retains its draft above the
 	 * morphing dock; the plugin-only composer explicitly opts out. */
 	clipboard?: LearnerImageClipboard | false;
+	chatId?: string | null;
+	sessionLabel?: string;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const local = useLearnerImageClipboard(clipboard === undefined && !starting);
@@ -225,7 +235,15 @@ export function Composer({
 				className="field-sizing-content lh-input max-h-48 min-h-10 flex-1 resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground"
 			/>
 			<AttachFilesButton editorRef={editorRef} />
-			{fileInsertion && <PhoneUploadButton editorRef={editorRef} />}
+			{fileInsertion && (
+				<PhoneUploadButton
+					editorRef={editorRef}
+					clipboard={images}
+					chatId={chatId}
+					sessionLabel={sessionLabel}
+					dockKind="composer"
+				/>
+			)}
 			{/* The button follows the text (owner report 2026-10-03): while
 				 a turn runs WITH text typed it stays the SEND affordance
 				 (click = steer — steering must be clickable, not Enter-only);

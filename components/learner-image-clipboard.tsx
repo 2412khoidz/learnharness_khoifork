@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useReducer, useState } from "react";
+import { useCallback, useLayoutEffect, useReducer, useState } from "react";
 import { XIcon } from "lucide-react";
 import { claimClipboardImages, ClipboardImageDraft, type ClipboardImage } from "./clipboard-images";
 import type { CaptureClipboardSubmission } from "./plugin-submission-adapters";
@@ -29,12 +29,31 @@ export function useLearnerImageClipboard(enabled: boolean, owner?: ClipboardImag
 			accepted: () => { captured.accepted(); restore(); },
 		};
 	};
+	const upsertExternal = useCallback((externalKey: string, file: File) => {
+		const added = draft.upsertExternal(externalKey, file);
+		refresh();
+		return added;
+	}, [draft]);
+	const replaceExternal = useCallback((oldKey: string, newKey: string, file: File) => {
+		const replaced = draft.replaceExternal(oldKey, newKey, file);
+		refresh();
+		return replaced;
+	}, [draft]);
+	const removeExternal = useCallback((externalKey: string) => {
+		const removed = draft.removeExternal(externalKey);
+		if (removed) refresh();
+		return removed;
+	}, [draft]);
 	return {
+		draft,
 		images: hidden?.draft === draft ? draft.images.filter(image => !hidden.ids.has(image.id)) : draft.images,
 		notice: draft.notice,
 		capture: () => captureFrom(draft),
 		captureFrom,
-		remove: (id: number) => { draft.remove(new Set([id])); onRemove?.(); refresh(); },
+		upsertExternal,
+		replaceExternal,
+		removeExternal,
+		remove: (id: number) => { draft.remove(new Set([id]), true); onRemove?.(); refresh(); },
 		onPasteImages(event: ClipboardEvent) {
 			if (enabled && isInteractionScopeEligible(event.currentTarget as HTMLElement, controller)) {
 				claimClipboardImages(event, files => { draft.add(files); refresh(); });
