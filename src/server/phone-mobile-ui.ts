@@ -297,6 +297,7 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
   .cap-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--card); font-size: 12.5px; }
   .cap-item-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
   .cap-empty { padding: 14px 12px; border-radius: 12px; border: 1px dashed var(--border); background: var(--card); text-align: center; }
+  .cap-ico { width: 14px; height: 14px; display: inline-block; vertical-align: -2px; flex-shrink: 0; }
   .l-hint-box { padding: 8px 10px; border-radius: 9px; border: 1px dashed var(--border); background: var(--bg); font-family: var(--font-mono); font-size: 12.5px; color: var(--muted); line-height: 1.5; }
   .l-textarea { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-family: inherit; font-size: 16px; line-height: 1.45; min-height: 76px; resize: vertical; }
   .l-gap-box { padding: 10px 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); font-size: 15px; line-height: 2.1; white-space: pre-wrap; }
@@ -364,7 +365,7 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
       <div id="capture-status-card" class="cap-active-card hidden" aria-live="polite"></div>
       <div id="capture-empty-card" class="cap-empty hidden">
         <div class="serif" style="font-size:15px;font-weight:700;margin-bottom:4px">Chưa có ô nào gọi camera</div>
-        <div class="muted" style="font-size:12px;line-height:1.45">Bấm biểu tượng <strong>📱</strong> ở ô nhập trên máy tính (hoặc <strong>Alt+P</strong>) để mở đúng lượt chụp cho câu đó — khỏi quét QR lại.</div>
+        <div class="muted" style="font-size:12px;line-height:1.45">Bấm biểu tượng <svg class="cap-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg> ở ô nhập trên máy tính (hoặc <strong>Alt+P</strong>) để mở đúng lượt chụp cho câu đó — khỏi quét QR lại.</div>
         <button type="button" class="btn btn-sm" id="cap-go-chat" style="margin-top:10px">Dùng tab Chat để gửi ảnh trực tiếp</button>
       </div>
       <div id="capture-controls">
@@ -3518,7 +3519,7 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
             info.style.flex = "1";
             var title = document.createElement("div");
             title.className = "cap-banner-title";
-            title.textContent = (active && active.captureId === cap.captureId ? "● " : "📸 ") + "Chờ ảnh: " + cap.label;
+            title.textContent = (active && active.captureId === cap.captureId ? "● " : "") + "Chờ ảnh: " + cap.label;
             var sub = document.createElement("div");
             sub.className = "cap-banner-sub";
             sub.textContent = cap.deviceLabel + (cap.items && cap.items.length ? (" · " + cap.items.length + " ảnh") : "");
@@ -3549,7 +3550,13 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
       var h = document.createElement("div");
       h.style.fontWeight = "700";
       h.style.fontSize = "13px";
-      h.textContent = "📸 Đang chụp cho: " + active.label;
+      h.style.display = "flex";
+      h.style.alignItems = "center";
+      h.style.gap = "6px";
+      h.innerHTML = '<svg class="cap-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>';
+      var hText = document.createElement("span");
+      hText.textContent = "Đang chụp cho: " + active.label;
+      h.appendChild(hText);
       var meta = document.createElement("div");
       meta.className = "muted";
       meta.style.fontSize = "11.5px";

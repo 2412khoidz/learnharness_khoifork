@@ -10,6 +10,7 @@ import { InteractionLayersProvider } from "../components/interaction-layers.tsx"
 import { PathInput } from "../components/path-input.tsx";
 import { readPathInput, restorePathSelection } from "../components/path-input-dom.ts";
 import { PhoneUploadButton, resetPhoneUploadCoordinatorForTests } from "../components/phone-upload-button.tsx";
+import { MobileCompanionButton } from "../components/mobile-companion-button.tsx";
 import { Composer } from "../components/composer.tsx";
 import { QuestionDock } from "../components/question-dock.tsx";
 import { PracticeDock } from "../components/practice-dock.tsx";
@@ -649,10 +650,13 @@ describe("PhoneUploadButton QR modal and docks", () => {
 		let captureCreateCount = 0;
 		let quickForced = false;
 		let quickPollCount = 0;
+		const captureBodyCalls: Array<{ includeSession?: boolean }> = [];
 		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 			const url = String(input);
 			if (url === "/api/attachments/phone/capture" && init?.method === "POST") {
 				captureCreateCount++;
+				const parsed = typeof init.body === "string" ? (JSON.parse(init.body) as { includeSession?: boolean }) : {};
+				captureBodyCalls.push(parsed);
 				return new Response(JSON.stringify({
 					capture: {
 						captureId: "cap-fix-1",
@@ -665,21 +669,23 @@ describe("PhoneUploadButton QR modal and docks", () => {
 						expiresAt: Date.now() + 60_000,
 						items: [],
 					},
-					session: {
-						sessionId: "sess-cap",
-						token: "tok-cap",
-						port: 49999,
-						defaultAddress: "192.168.1.42",
-						addresses: [{ address: "192.168.1.42", interfaceName: "Wi-Fi", recommended: true }],
-						expiresAt: Date.now() + 60_000,
-						tunnelStatus: "ready",
-						tunnelUrl: "https://study.khoivahaanh.dev",
-						namedTunnelUrl: "https://study.khoivahaanh.dev",
-						namedTunnelStatus: "ready",
-						passwordLoginActive: true,
-						quickTunnelStatus: "off",
-						quickTunnelUrl: null,
-					},
+					...(parsed.includeSession !== false ? {
+						session: {
+							sessionId: "sess-cap",
+							token: "tok-cap",
+							port: 49999,
+							defaultAddress: "192.168.1.42",
+							addresses: [{ address: "192.168.1.42", interfaceName: "Wi-Fi", recommended: true }],
+							expiresAt: Date.now() + 60_000,
+							tunnelStatus: "ready",
+							tunnelUrl: "https://study.khoivahaanh.dev",
+							namedTunnelUrl: "https://study.khoivahaanh.dev",
+							namedTunnelStatus: "ready",
+							passwordLoginActive: true,
+							quickTunnelStatus: "off",
+							quickTunnelUrl: null,
+						},
+					} : {}),
 				}), { status: 200 });
 			}
 			if (url === "/api/attachments/phone" && init?.method === "POST") {
@@ -700,7 +706,21 @@ describe("PhoneUploadButton QR modal and docks", () => {
 						quickTunnelUrl: null,
 					}), { status: 200 });
 				}
-				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+				return new Response(JSON.stringify({
+					sessionId: "sess-cap",
+					token: "tok-cap",
+					port: 49999,
+					defaultAddress: "192.168.1.42",
+					addresses: [{ address: "192.168.1.42", interfaceName: "Wi-Fi", recommended: true }],
+					expiresAt: Date.now() + 60_000,
+					tunnelStatus: "ready",
+					tunnelUrl: "https://study.khoivahaanh.dev",
+					namedTunnelUrl: "https://study.khoivahaanh.dev",
+					namedTunnelStatus: "ready",
+					passwordLoginActive: true,
+					quickTunnelStatus: "off",
+					quickTunnelUrl: null,
+				}), { status: 200 });
 			}
 			if (url.startsWith("/api/attachments/phone?sessionId=sess-cap")) {
 				if (quickForced) quickPollCount++;
@@ -747,15 +767,24 @@ describe("PhoneUploadButton QR modal and docks", () => {
 			/>,
 		);
 
+		// Step 1: click Camera icon -> fast capture (includeSession: false), opens compact zero-loading popover
 		await act(async () => {
 			host.querySelector<HTMLButtonElement>('[data-testid="phone-upload"]')!.click();
 			await new Promise((r) => setTimeout(r, 40));
 		});
 		const dialog = dom.document.body.querySelector('[data-testid="phone-upload-dialog"]')!;
 		assert.equal(captureCreateCount, 1);
+		assert.equal(captureBodyCalls[0]?.includeSession, false);
+		assert.ok(dialog.querySelector('[data-testid="phone-capture-compact"]'), "compact popover must open immediately without Starting local receiver");
+
+		// Step 2: explicitly click "Hiện QR" -> shows Named Tunnel QR with ?capture=cap-fix-1
+		await act(async () => {
+			dialog.querySelector<HTMLButtonElement>('[data-testid="phone-capture-show-qr"]')!.click();
+			await new Promise((r) => setTimeout(r, 40));
+		});
 		assert.match(dialog.textContent ?? "", /https:\/\/study\.khoivahaanh\.dev\/mobile\?capture=cap-fix-1/);
 
-		// Switch to Quick HTTPS -> must NOT re-create capture or snap back to Named Tunnel
+		// Step 3: switch to Quick HTTPS -> must NOT re-create capture or snap back to Named Tunnel
 		await act(async () => {
 			dialog.querySelector<HTMLButtonElement>('[data-testid="phone-mode-tunnel"]')!.click();
 			await new Promise((r) => setTimeout(r, 40));
@@ -776,5 +805,71 @@ describe("PhoneUploadButton QR modal and docks", () => {
 			doneBtn.click();
 			await new Promise((r) => setTimeout(r, 30));
 		});
+	});
+
+	it("renders MobileCompanionButton with instant Named Tunnel QR and zero phone session start until requested", async () => {
+		let phonePostCount = 0;
+		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url === "/api/web-share") {
+				return new Response(JSON.stringify({
+					active: true,
+					passwordLoginActive: true,
+					tunnelMode: "named",
+					tunnelStatus: "ready",
+					tunnelUrl: "https://study.khoivahaanh.dev",
+					namedTunnel: {
+						configured: true,
+						publicUrl: "https://study.khoivahaanh.dev",
+						port: 3847,
+						hasToken: true,
+					},
+				}), { status: 200 });
+			}
+			if (url === "/api/attachments/phone" && init?.method === "POST") {
+				phonePostCount++;
+				return new Response(JSON.stringify({
+					sessionId: "sess-mc",
+					token: "tok-mc",
+					port: 49999,
+					defaultAddress: "192.168.1.42",
+					addresses: [{ address: "192.168.1.42", interfaceName: "Wi-Fi", recommended: true }],
+					expiresAt: Date.now() + 60_000,
+					namedTunnelUrl: "https://study.khoivahaanh.dev",
+					namedTunnelStatus: "ready",
+					passwordLoginActive: true,
+					quickTunnelStatus: "off",
+				}), { status: 200 });
+			}
+			return new Response("{}", { status: 404 });
+		}) as typeof fetch;
+
+		const { dom, host } = await mount(<MobileCompanionButton />);
+		await act(async () => {
+			host.querySelector<HTMLButtonElement>('[data-testid="mobile-companion-button"]')!.click();
+			await new Promise((r) => setTimeout(r, 30));
+		});
+		const dialog = dom.document.body.querySelector('[data-testid="mobile-companion-dialog"]')!;
+		try {
+			assert.ok(dialog);
+			assert.match(dialog.textContent ?? "", /https:\/\/study\.khoivahaanh\.dev\/mobile/);
+			assert.equal(phonePostCount, 0, "must show fixed Named Tunnel QR instantly without starting local receiver");
+
+			// Clicking "QR nhanh (không MK)" fetches token session on demand
+			await act(async () => {
+				dialog.querySelector<HTMLButtonElement>('[data-testid="mobile-companion-toggle-quick-token"]')!.click();
+				await new Promise((r) => setTimeout(r, 30));
+			});
+			assert.equal(phonePostCount, 1);
+			assert.match(dialog.textContent ?? "", /https:\/\/study\.khoivahaanh\.dev\/p\/tok-mc/);
+		} finally {
+			const doneBtn = Array.from(dialog.querySelectorAll("button")).find((b) => b.textContent?.includes("Done"));
+			if (doneBtn) {
+				await act(async () => {
+					doneBtn.click();
+					await new Promise((r) => setTimeout(r, 30));
+				});
+			}
+		}
 	});
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from "react";
-import { CheckCircle2Icon, CopyIcon, PowerIcon, RefreshCwIcon, SmartphoneIcon, XIcon } from "lucide-react";
+import { CameraIcon, CheckCircle2Icon, CopyIcon, PowerIcon, QrCodeIcon, RefreshCwIcon, SmartphoneIcon, XIcon } from "lucide-react";
 import {
 	buildPhoneTunnelUploadUrl,
 	buildPhoneUploadUrl,
@@ -204,6 +204,8 @@ export function PhoneUploadButton({
 	clipboardRef.current = clipboard;
 	const clipboardDraft = clipboard?.draft ?? null;
 	const [open, setOpen] = useState(false);
+	const [showQrInCapture, setShowQrInCapture] = useState(false);
+	const [captureBusy, setCaptureBusy] = useState(false);
 	const [bgSessionId, setBgSessionId] = useState<string | null>(() => getActiveCoordinatorSession());
 	const [activeCapture, setActiveCapture] = useState<PhoneCaptureInfo | null>(null);
 	const activeCaptureIdRef = useRef<string | null>(null);
@@ -211,6 +213,12 @@ export function PhoneUploadButton({
 	const downloadingCaptureItemsRef = useRef<Set<string>>(new Set());
 	const nonImageInsertedRef = useRef<Set<string>>(new Set());
 	const prewarmRequestedRef = useRef(false);
+	const sessionLabelRef = useRef(sessionLabel);
+	sessionLabelRef.current = sessionLabel;
+	const chatIdRef = useRef(chatId);
+	chatIdRef.current = chatId;
+	const dockKindRef = useRef(dockKind);
+	dockKindRef.current = dockKind;
 
 	activeCaptureIdRef.current = activeCapture?.state === "open" ? activeCapture.captureId : null;
 
@@ -368,7 +376,42 @@ export function PhoneUploadButton({
 		};
 	}, [captureMode, openCaptureId, applyCaptureSnapshot]);
 
-	// Alt+P opens phone capture directly for this dock.
+	const openFastCapture = useCallback(async () => {
+		if (!captureMode || captureBusy || disabled) return;
+		if (activeCaptureIdRef.current) {
+			setShowQrInCapture(false);
+			setOpen(true);
+			return;
+		}
+		setCaptureBusy(true);
+		try {
+			const res = await fetch("/api/attachments/phone/capture", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					label: sessionLabelRef.current,
+					chatId: chatIdRef.current,
+					dockKind: dockKindRef.current,
+					includeSession: false,
+				}),
+			});
+			const data = (await res.json().catch(() => ({}))) as { capture?: PhoneCaptureInfo };
+			if (res.ok && data.capture) {
+				applyCaptureSnapshot(data.capture);
+				setShowQrInCapture(false);
+				setOpen(true);
+				return;
+			}
+		} catch {
+			// Fall through to QR modal if fast capture request failed.
+		} finally {
+			setCaptureBusy(false);
+		}
+		setShowQrInCapture(true);
+		setOpen(true);
+	}, [captureMode, captureBusy, disabled, applyCaptureSnapshot]);
+
+	// Alt+P triggers/opens phone capture directly for this dock.
 	useEffect(() => {
 		if (!captureMode || disabled || typeof window === "undefined") return;
 		const onKeyDown = (event: KeyboardEvent) => {
@@ -378,12 +421,12 @@ export function PhoneUploadButton({
 			const editor = editorRef.current;
 			if (editor && target && (target === editor || editor.contains(target) || target.closest("form")?.contains(editor))) {
 				event.preventDefault();
-				setOpen(true);
+				void openFastCapture();
 			}
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [captureMode, disabled, editorRef]);
+	}, [captureMode, disabled, editorRef, openFastCapture]);
 
 	useEffect(() => {
 		if (captureMode) return;
@@ -455,8 +498,8 @@ export function PhoneUploadButton({
 	const captureCount = activeCapture?.state === "open" ? activeCapture.items.length : 0;
 	const buttonHint = captureMode
 		? (openCaptureId
-			? `Đang chờ ảnh từ điện thoại${captureCount > 0 ? ` (${captureCount} ảnh)` : ""} · Alt+P`
-			: "Gọi camera điện thoại cho ô này (Alt+P)")
+			? `Đang chờ ảnh từ /mobile${captureCount > 0 ? ` (${captureCount} ảnh)` : ""} · Alt+P`
+			: "Chụp ảnh từ điện thoại cho ô này (Alt+P)")
 		: (bgSessionId ? "Phone Companion connected (runs in background)" : "Upload photos from phone");
 
 	return (
@@ -465,17 +508,28 @@ export function PhoneUploadButton({
 				<button
 					type="button"
 					data-testid="phone-upload"
-					aria-label="Upload photos from phone"
+					aria-label={captureMode ? "Chụp ảnh từ điện thoại" : "Upload photos from phone"}
 					aria-haspopup="dialog"
 					aria-expanded={open}
-					disabled={disabled}
-					onClick={() => { if (!disabled) setOpen(true); }}
+					disabled={disabled || captureBusy}
+					onClick={() => {
+						if (disabled) return;
+						if (captureMode) {
+							void openFastCapture();
+						} else {
+							setOpen(true);
+						}
+					}}
 					className={cn(
 						"relative flex shrink-0 items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted-foreground",
 						compact ? "size-8 rounded-md" : "size-10 rounded-[10px]",
 					)}
 				>
-					<SmartphoneIcon className="size-4" aria-hidden />
+					{captureMode ? (
+						<CameraIcon className="size-4" aria-hidden />
+					) : (
+						<SmartphoneIcon className="size-4" aria-hidden />
+					)}
 					{indicatorLit && !disabled && (
 						<span
 							data-testid="phone-connected-dot"
@@ -494,9 +548,10 @@ export function PhoneUploadButton({
 				open={open}
 				onClose={() => {
 					setOpen(false);
+					setShowQrInCapture(false);
 					return "closed";
 				}}
-				aria-label="Upload photos from phone"
+				aria-label={captureMode ? "Chụp ảnh cho ô này" : "Upload photos from phone"}
 				frame={
 					<div
 						data-testid="phone-upload-dialog"
@@ -508,16 +563,106 @@ export function PhoneUploadButton({
 				}}
 			>
 				{open && (
-					<PhoneUploadDialogBody
-						editorRef={editorRef}
-						captureMode={captureMode}
-						activeCapture={activeCapture}
-						chatId={chatId}
-						sessionLabel={sessionLabel}
-						dockKind={dockKind}
-						onCaptureSnapshot={applyCaptureSnapshot}
-						onClose={() => setOpen(false)}
-					/>
+					captureMode && activeCapture?.state === "open" && !showQrInCapture ? (
+						<div data-testid="phone-capture-compact" className="flex flex-col gap-3.5">
+							<div className="flex items-start justify-between gap-3">
+								<div>
+									<h2 className="flex items-center gap-2 text-base font-semibold leading-tight">
+										<CameraIcon className="size-4 text-muted-foreground" aria-hidden />
+										Chụp ảnh cho ô này
+									</h2>
+									<p className="mt-1 text-xs text-muted-foreground">
+										Đang chờ ảnh cho <strong>{activeCapture.label}</strong> — mở <strong>/mobile</strong> trên điện thoại và chạm <strong>Chụp ngay</strong>.
+									</p>
+								</div>
+								<button
+									type="button"
+									aria-label="Close"
+									onClick={() => setOpen(false)}
+									className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								>
+									<XIcon className="size-4" aria-hidden />
+								</button>
+							</div>
+
+							<div className="flex items-center gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+								<span className="size-2 shrink-0 rounded-full bg-success" aria-hidden />
+								<span className="min-w-0 flex-1 truncate">
+									{activeCapture.items.length > 0
+										? `Đã nhận ${activeCapture.items.length} ảnh vào khung nháp (đồng bộ 2 chiều).`
+										: "Đang lắng nghe tức thời qua SSE (tự đóng khi Gửi bài)."}
+								</span>
+							</div>
+
+							{activeCapture.items.length > 0 && (
+								<div data-testid="phone-capture-items" className="max-h-36 space-y-1 overflow-y-auto rounded-lg border border-border/70 bg-muted/20 p-2.5">
+									{activeCapture.items.map((item) => (
+										<div key={item.id} className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+											<span className="truncate font-mono">{item.filename}</span>
+											<div className="flex shrink-0 items-center gap-2">
+												<span>{formatBytes(item.size)}</span>
+												<button
+													type="button"
+													aria-label={`Remove ${item.filename}`}
+													onClick={() => removeCaptureItemRequest(activeCapture.captureId, item.id)}
+													className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+												>
+													<XIcon className="size-3" aria-hidden />
+												</button>
+											</div>
+										</div>
+									))}
+								</div>
+							)}
+
+							<div className="flex items-center justify-between gap-2 pt-1">
+								<Button
+									type="button"
+									variant="ghost"
+									size="sm"
+									onClick={() => {
+										const capId = activeCapture.captureId;
+										closeCaptureRequest(capId, "cancelled");
+										applyCaptureSnapshot(null);
+										setOpen(false);
+									}}
+									className="text-muted-foreground hover:bg-error/10 hover:text-error"
+								>
+									<PowerIcon className="size-3.5" aria-hidden />
+									Hủy lượt
+								</Button>
+								<div className="flex items-center gap-2">
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										data-testid="phone-capture-show-qr"
+										onClick={() => setShowQrInCapture(true)}
+									>
+										<QrCodeIcon className="size-3.5" aria-hidden />
+										Hiện QR
+									</Button>
+									<Button type="button" size="sm" onClick={() => setOpen(false)}>
+										{activeCapture.items.length > 0 ? `Done (${activeCapture.items.length})` : "Done"}
+									</Button>
+								</div>
+							</div>
+						</div>
+					) : (
+						<PhoneUploadDialogBody
+							editorRef={editorRef}
+							captureMode={captureMode}
+							activeCapture={activeCapture}
+							chatId={chatId}
+							sessionLabel={sessionLabel}
+							dockKind={dockKind}
+							onCaptureSnapshot={applyCaptureSnapshot}
+							onClose={() => {
+								setOpen(false);
+								setShowQrInCapture(false);
+							}}
+						/>
+					)
 				)}
 			</HostDialog>
 		</>

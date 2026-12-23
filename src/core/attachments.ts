@@ -45,6 +45,7 @@ export interface PhoneCaptureTargetMeta {
 	deviceLabel?: string;
 	chatId?: string | null;
 	dockKind?: PhoneCaptureDockKind;
+	forceNew?: boolean;
 }
 
 export interface PhoneUploadEntry extends AttachmentUploadResult {

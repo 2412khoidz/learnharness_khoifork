@@ -38,6 +38,7 @@ import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
 import { InteractionLayersProvider, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { StartupMessage, type StartupMessageOffer } from "@/components/startup-message";
 import { WebShareButton } from "@/components/web-share-button";
+import { MobileCompanionButton } from "@/components/mobile-companion-button";
 import { RemotePresenceBar } from "@/components/remote-presence-bar";
 
 /**
@@ -966,6 +967,7 @@ function SessionsSidebar() {
 						</Hint>
 						<div className="lh-no-drag flex items-center gap-1">
 							<WebShareButton variant="header" />
+							<MobileCompanionButton />
 							<Hint label="Close sidebar" action="toggle-sidebar">
 								<Button
 									variant="ghost"

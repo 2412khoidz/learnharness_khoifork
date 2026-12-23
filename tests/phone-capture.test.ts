@@ -60,6 +60,16 @@ describe("phone live capture store and 2-way draft sync", () => {
 			dockKind: "composer",
 		});
 
+		// Deduplication: repeated calls for the same box on the same device reuse the open captureId
+		const capADupe = createPhoneCapture({
+			label: "Luyện giải tích",
+			deviceLabel: "Windows App",
+			chatId: "chat_math",
+			dockKind: "practice",
+		});
+		assert.equal(capADupe.captureId, capA.captureId, "same lesson box must not spawn duplicate banners");
+		assert.equal(listOpenPhoneCaptures().length, 2);
+
 		let capAEvents = 0;
 		const unsubA = subscribePhoneCapture(capA.captureId, () => { capAEvents++; });
 

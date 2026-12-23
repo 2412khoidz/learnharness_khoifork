@@ -61,6 +61,8 @@ export async function POST(request: Request): Promise<Response> {
 		deviceLabel?: unknown;
 		chatId?: unknown;
 		dockKind?: unknown;
+		forceNew?: unknown;
+		includeSession?: unknown;
 		forceQuickTunnel?: unknown;
 		refreshTunnel?: unknown;
 	} = {};
@@ -74,17 +76,9 @@ export async function POST(request: Request): Promise<Response> {
 		body.dockKind === "question" || body.dockKind === "practice" ? body.dockKind : "composer";
 	const forceQuickTunnel = body.forceQuickTunnel === true;
 	const refreshTunnel = body.refreshTunnel === true;
+	const includeSession = body.includeSession !== false;
 
 	try {
-		if (!forceQuickTunnel) {
-			await ensureNamedTunnelStartedIfConfigured(request);
-		}
-		const session = await createPhoneUploadSession({
-			enableTunnel: process.env.NODE_ENV !== "test",
-			refreshTunnel,
-			forceQuickTunnel,
-			reuseExisting: !refreshTunnel || forceQuickTunnel,
-		});
 		const capture = createPhoneCapture({
 			label: typeof body.label === "string" ? body.label : undefined,
 			deviceLabel:
@@ -93,6 +87,19 @@ export async function POST(request: Request): Promise<Response> {
 					: inferDeviceLabel(request.headers.get("user-agent")),
 			chatId: typeof body.chatId === "string" ? body.chatId : null,
 			dockKind,
+			forceNew: body.forceNew === true,
+		});
+		if (!includeSession) {
+			return NextResponse.json({ capture }, { headers: { "Cache-Control": "no-store" } });
+		}
+		if (!forceQuickTunnel) {
+			await ensureNamedTunnelStartedIfConfigured(request);
+		}
+		const session = await createPhoneUploadSession({
+			enableTunnel: process.env.NODE_ENV !== "test",
+			refreshTunnel,
+			forceQuickTunnel,
+			reuseExisting: !refreshTunnel || forceQuickTunnel,
 		});
 		return NextResponse.json({ capture, session }, { headers: { "Cache-Control": "no-store" } });
 	} catch {

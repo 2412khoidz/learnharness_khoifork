@@ -121,6 +121,29 @@ function sanitizeDeviceLabel(raw: string | undefined): string {
 export function createPhoneCapture(meta?: PhoneCaptureTargetMeta, now = Date.now()): PhoneCaptureInfo {
 	pruneCaptures(now);
 	const store = getStore();
+	const dockKind = normalizeDockKind(meta?.dockKind);
+	const chatId = meta?.chatId && /^[A-Za-z0-9_-]+$/.test(meta.chatId) ? meta.chatId : null;
+	const label = sanitizeLabel(meta?.label, dockKind);
+	const deviceLabel = sanitizeDeviceLabel(meta?.deviceLabel);
+
+	// Deduplicate: reuse an existing open capture for the same lesson box on the same device
+	// so repeated clicks or remounts never spawn duplicate banners on /mobile.
+	if (!meta?.forceNew) {
+		for (const existing of store.captures.values()) {
+			if (existing.state !== "open") continue;
+			if (
+				existing.dockKind === dockKind &&
+				existing.deviceLabel === deviceLabel &&
+				(chatId ? existing.chatId === chatId : existing.chatId === null && existing.label === label)
+			) {
+				existing.label = label;
+				existing.expiresAt = now + PHONE_CAPTURE_TTL_MS;
+				notifyCapture(existing.captureId);
+				return toPublicCapture(existing);
+			}
+		}
+	}
+
 	// Keep memory bounded if many captures are opened without closing.
 	const openRecords = [...store.captures.values()].filter((c) => c.state === "open");
 	if (openRecords.length >= MAX_OPEN_CAPTURES) {
@@ -132,13 +155,11 @@ export function createPhoneCapture(meta?: PhoneCaptureTargetMeta, now = Date.now
 			notifyCapture(oldest.captureId);
 		}
 	}
-	const dockKind = normalizeDockKind(meta?.dockKind);
-	const chatId = meta?.chatId && /^[A-Za-z0-9_-]+$/.test(meta.chatId) ? meta.chatId : null;
 	const captureId = crypto.randomBytes(9).toString("base64url");
 	const record: InternalPhoneCapture = {
 		captureId,
-		label: sanitizeLabel(meta?.label, dockKind),
-		deviceLabel: sanitizeDeviceLabel(meta?.deviceLabel),
+		label,
+		deviceLabel,
 		chatId,
 		dockKind,
 		state: "open",
