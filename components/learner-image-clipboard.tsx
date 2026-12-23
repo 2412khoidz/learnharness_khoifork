@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useReducer, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { XIcon } from "lucide-react";
 import { claimClipboardImages, ClipboardImageDraft, type ClipboardImage } from "./clipboard-images";
 import type { CaptureClipboardSubmission } from "./plugin-submission-adapters";
@@ -12,11 +12,17 @@ import { useSessionMermaid } from "./session-overlay";
  * eligible editor, rendering and acknowledgment to that draft. */
 export function useLearnerImageClipboard(enabled: boolean, owner?: ClipboardImageDraft, onRemove?: () => void) {
 	const controller = useOptionalInteractionLayers();
+	const controllerRef = useRef(controller);
+	controllerRef.current = controller;
+	const enabledRef = useRef(enabled);
+	enabledRef.current = enabled;
+	const onRemoveRef = useRef(onRemove);
+	onRemoveRef.current = onRemove;
 	const [local] = useState(() => new ClipboardImageDraft());
 	const draft = owner ?? local;
 	const [, refresh] = useReducer(n => n + 1, 0);
 	const [hidden, setHidden] = useState<{ draft: ClipboardImageDraft; ids: ReadonlySet<number> }>();
-	const captureFrom = (source: ClipboardImageDraft): ReturnType<CaptureClipboardSubmission> => {
+	const captureFrom = useCallback((source: ClipboardImageDraft): ReturnType<CaptureClipboardSubmission> => {
 		const captured = source.capture(refresh);
 		const preview = { draft: source, ids: captured.ids };
 		const restore = () => setHidden(current => current === preview ? undefined : current);
@@ -28,7 +34,7 @@ export function useLearnerImageClipboard(enabled: boolean, owner?: ClipboardImag
 			restore,
 			accepted: () => { captured.accepted(); restore(); },
 		};
-	};
+	}, []);
 	const upsertExternal = useCallback((externalKey: string, file: File) => {
 		const added = draft.upsertExternal(externalKey, file);
 		refresh();
@@ -44,22 +50,26 @@ export function useLearnerImageClipboard(enabled: boolean, owner?: ClipboardImag
 		if (removed) refresh();
 		return removed;
 	}, [draft]);
-	return {
+	const capture = useCallback(() => captureFrom(draft), [captureFrom, draft]);
+	const remove = useCallback((id: number) => { draft.remove(new Set([id]), true); onRemoveRef.current?.(); refresh(); }, [draft]);
+	const onPasteImages = useCallback((event: ClipboardEvent) => {
+		if (enabledRef.current && isInteractionScopeEligible(event.currentTarget as HTMLElement, controllerRef.current)) {
+			claimClipboardImages(event, files => { draft.add(files); refresh(); });
+		}
+	}, [draft]);
+	const images = hidden?.draft === draft ? draft.images.filter(image => !hidden.ids.has(image.id)) : draft.images;
+	return useMemo(() => ({
 		draft,
-		images: hidden?.draft === draft ? draft.images.filter(image => !hidden.ids.has(image.id)) : draft.images,
+		images,
 		notice: draft.notice,
-		capture: () => captureFrom(draft),
+		capture,
 		captureFrom,
 		upsertExternal,
 		replaceExternal,
 		removeExternal,
-		remove: (id: number) => { draft.remove(new Set([id]), true); onRemove?.(); refresh(); },
-		onPasteImages(event: ClipboardEvent) {
-			if (enabled && isInteractionScopeEligible(event.currentTarget as HTMLElement, controller)) {
-				claimClipboardImages(event, files => { draft.add(files); refresh(); });
-			}
-		},
-	};
+		remove,
+		onPasteImages,
+	}), [draft, images, draft.notice, capture, upsertExternal, replaceExternal, removeExternal, remove, onPasteImages]);
 }
 
 function ClipboardThumbnail({ image, label, remove }: { image: ClipboardImage; label: string; remove(): void }) {

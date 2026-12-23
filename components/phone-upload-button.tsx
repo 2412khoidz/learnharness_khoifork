@@ -200,6 +200,9 @@ export function PhoneUploadButton({
 	disabled?: boolean;
 }) {
 	const captureMode = Boolean(clipboard);
+	const clipboardRef = useRef<LearnerImageClipboard | undefined>(clipboard);
+	clipboardRef.current = clipboard;
+	const clipboardDraft = clipboard?.draft ?? null;
 	const [open, setOpen] = useState(false);
 	const [bgSessionId, setBgSessionId] = useState<string | null>(() => getActiveCoordinatorSession());
 	const [activeCapture, setActiveCapture] = useState<PhoneCaptureInfo | null>(null);
@@ -219,7 +222,8 @@ export function PhoneUploadButton({
 
 	const applyCaptureSnapshot = useCallback(
 		(next: PhoneCaptureInfo | null) => {
-			if (!clipboard) return;
+			const currentClipboard = clipboardRef.current;
+			if (!currentClipboard) return;
 			if (!next || next.state !== "open") {
 				setActiveCapture(null);
 				resetCaptureRefs();
@@ -231,7 +235,7 @@ export function PhoneUploadButton({
 			for (const knownId of [...syncedCaptureItemsRef.current]) {
 				if (!nextIds.has(knownId)) {
 					syncedCaptureItemsRef.current.delete(knownId);
-					clipboard.removeExternal(knownId);
+					currentClipboard.removeExternal(knownId);
 				}
 			}
 			// Sync newly added or replaced items from phone -> native File in LearnerImageStrip (or path for PDFs).
@@ -261,12 +265,14 @@ export function PhoneUploadButton({
 					.then((file) => {
 						if (!file) return;
 						if (activeCaptureIdRef.current !== next.captureId) return;
+						const latestClipboard = clipboardRef.current;
+						if (!latestClipboard) return;
 						syncedCaptureItemsRef.current.add(item.id);
 						if (item.replacedItemId) {
 							syncedCaptureItemsRef.current.delete(item.replacedItemId);
-							clipboard.replaceExternal(item.replacedItemId, item.id, file);
+							latestClipboard.replaceExternal(item.replacedItemId, item.id, file);
 						} else {
-							clipboard.upsertExternal(item.id, file);
+							latestClipboard.upsertExternal(item.id, file);
 						}
 					})
 					.catch(() => {})
@@ -275,20 +281,20 @@ export function PhoneUploadButton({
 					});
 			}
 		},
-		[clipboard, editorRef, resetCaptureRefs],
+		[editorRef, resetCaptureRefs],
 	);
 
 	// 2-way sync: desktop thumbnail × button -> remove from capture on server (updates phone instantly).
 	// Auto-close: desktop submission accepted -> close capture with reason="submitted" (phone flips to Done).
 	useEffect(() => {
-		if (!clipboard) return;
-		const offRemove = clipboard.draft.onExternalRemove((externalKey) => {
+		if (!clipboardDraft) return;
+		const offRemove = clipboardDraft.onExternalRemove((externalKey) => {
 			const capId = activeCaptureIdRef.current;
 			if (!capId) return;
 			syncedCaptureItemsRef.current.delete(externalKey);
 			removeCaptureItemRequest(capId, externalKey);
 		});
-		const offAccepted = clipboard.draft.onAccepted(() => {
+		const offAccepted = clipboardDraft.onAccepted(() => {
 			const capId = activeCaptureIdRef.current;
 			if (!capId) return;
 			activeCaptureIdRef.current = null;
@@ -300,7 +306,7 @@ export function PhoneUploadButton({
 			offRemove();
 			offAccepted();
 		};
-	}, [clipboard, resetCaptureRefs]);
+	}, [clipboardDraft, resetCaptureRefs]);
 
 	// Keep the active capture synchronized in real time via SSE (fallback poll if EventSource missing).
 	const openCaptureId = activeCapture?.state === "open" ? activeCapture.captureId : null;
@@ -564,8 +570,17 @@ function PhoneUploadDialogBody({
 	const receivedCountRef = useRef(0);
 	const refreshTunnelRef = useRef(false);
 	const forceNewRef = useRef(false);
+	const hasInitializedModeRef = useRef(false);
 	const activeCaptureRef = useRef<PhoneCaptureInfo | null>(activeCapture);
 	activeCaptureRef.current = activeCapture;
+	const onCaptureSnapshotRef = useRef(onCaptureSnapshot);
+	onCaptureSnapshotRef.current = onCaptureSnapshot;
+	const sessionLabelRef = useRef(sessionLabel);
+	sessionLabelRef.current = sessionLabel;
+	const chatIdRef = useRef(chatId);
+	chatIdRef.current = chatId;
+	const dockKindRef = useRef(dockKind);
+	dockKindRef.current = dockKind;
 
 	useEffect(() => {
 		const syncHistory = () => {
@@ -610,9 +625,9 @@ function PhoneUploadDialogBody({
 						method: "POST",
 						headers: { "Content-Type": "application/json" },
 						body: JSON.stringify({
-							label: sessionLabel,
-							chatId,
-							dockKind,
+							label: sessionLabelRef.current,
+							chatId: chatIdRef.current,
+							dockKind: dockKindRef.current,
 							refreshTunnel,
 						}),
 						signal,
@@ -630,7 +645,7 @@ function PhoneUploadDialogBody({
 						closeCaptureRequest(currentCapture.captureId, "cancelled");
 					}
 					info = payload.session as PhoneUploadSessionInfo;
-					onCaptureSnapshot(payload.capture);
+					onCaptureSnapshotRef.current(payload.capture);
 				} else {
 					const response = await fetch("/api/attachments/phone", {
 						method: "POST",
@@ -702,11 +717,16 @@ function PhoneUploadDialogBody({
 			setNamedTunnelUrl(info.namedTunnelUrl ?? null);
 			setNamedTunnelStatus(info.namedTunnelStatus ?? null);
 			setPasswordLoginActive(Boolean(info.passwordLoginActive));
-			if (info.namedTunnelUrl) {
-				setConnectionMode("named");
-				setUseQuickTokenLink(forceNew && Boolean(info.passwordLoginActive));
-			} else if (info.tunnelStatus === "error" && nextLan) {
-				setConnectionMode("lan");
+			if (!hasInitializedModeRef.current) {
+				hasInitializedModeRef.current = true;
+				if (info.namedTunnelUrl) {
+					setConnectionMode("named");
+				} else if (info.tunnelStatus === "error" && nextLan) {
+					setConnectionMode("lan");
+				}
+			}
+			if (forceNew && info.namedTunnelUrl) {
+				setUseQuickTokenLink(Boolean(info.passwordLoginActive));
 			}
 		} catch (err) {
 			if (signal.aborted) return;
@@ -714,7 +734,7 @@ function PhoneUploadDialogBody({
 		} finally {
 			if (!signal.aborted) setLoading(false);
 		}
-	}, [captureMode, sessionLabel, chatId, dockKind, onCaptureSnapshot]);
+	}, [captureMode]);
 
 	useEffect(() => {
 		const abort = new AbortController();

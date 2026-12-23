@@ -644,4 +644,137 @@ describe("PhoneUploadButton QR modal and docks", () => {
 			await new Promise((r) => setTimeout(r, 30));
 		});
 	});
+
+	it("keeps Quick HTTPS selected in captureMode inside Composer without re-running startSession", async () => {
+		let captureCreateCount = 0;
+		let quickForced = false;
+		let quickPollCount = 0;
+		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url === "/api/attachments/phone/capture" && init?.method === "POST") {
+				captureCreateCount++;
+				return new Response(JSON.stringify({
+					capture: {
+						captureId: "cap-fix-1",
+						label: "Luyện giải tích",
+						deviceLabel: "Windows App",
+						chatId: "chat-1",
+						dockKind: "composer",
+						state: "open",
+						createdAt: Date.now(),
+						expiresAt: Date.now() + 60_000,
+						items: [],
+					},
+					session: {
+						sessionId: "sess-cap",
+						token: "tok-cap",
+						port: 49999,
+						defaultAddress: "192.168.1.42",
+						addresses: [{ address: "192.168.1.42", interfaceName: "Wi-Fi", recommended: true }],
+						expiresAt: Date.now() + 60_000,
+						tunnelStatus: "ready",
+						tunnelUrl: "https://study.khoivahaanh.dev",
+						namedTunnelUrl: "https://study.khoivahaanh.dev",
+						namedTunnelStatus: "ready",
+						passwordLoginActive: true,
+						quickTunnelStatus: "off",
+						quickTunnelUrl: null,
+					},
+				}), { status: 200 });
+			}
+			if (url === "/api/attachments/phone" && init?.method === "POST") {
+				const body = typeof init.body === "string" ? (JSON.parse(init.body) as { forceQuickTunnel?: boolean }) : {};
+				if (body.forceQuickTunnel) {
+					quickForced = true;
+					return new Response(JSON.stringify({
+						sessionId: "sess-cap",
+						token: "tok-cap",
+						port: 49999,
+						defaultAddress: "192.168.1.42",
+						addresses: [{ address: "192.168.1.42", interfaceName: "Wi-Fi", recommended: true }],
+						expiresAt: Date.now() + 60_000,
+						namedTunnelUrl: "https://study.khoivahaanh.dev",
+						namedTunnelStatus: "ready",
+						passwordLoginActive: true,
+						quickTunnelStatus: "starting",
+						quickTunnelUrl: null,
+					}), { status: 200 });
+				}
+				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			}
+			if (url.startsWith("/api/attachments/phone?sessionId=sess-cap")) {
+				if (quickForced) quickPollCount++;
+				return new Response(JSON.stringify({
+					active: true,
+					expiresAt: Date.now() + 60_000,
+					uploads: [],
+					nextIndex: 0,
+					namedTunnelUrl: "https://study.khoivahaanh.dev",
+					namedTunnelStatus: "ready",
+					passwordLoginActive: true,
+					quickTunnelStatus: quickForced && quickPollCount >= 1 ? "ready" : (quickForced ? "starting" : "off"),
+					quickTunnelUrl: quickForced && quickPollCount >= 1 ? "https://quick-cap.trycloudflare.com" : null,
+				}), { status: 200 });
+			}
+			if (url.startsWith("/api/attachments/phone/capture/cap-fix-1")) {
+				return new Response(JSON.stringify({
+					capture: {
+						captureId: "cap-fix-1",
+						label: "Luyện giải tích",
+						deviceLabel: "Windows App",
+						chatId: "chat-1",
+						dockKind: "composer",
+						state: "open",
+						createdAt: Date.now(),
+						expiresAt: Date.now() + 60_000,
+						items: [],
+					},
+				}), { status: 200 });
+			}
+			return new Response("{}", { status: 404 });
+		}) as typeof fetch;
+
+		const { dom, host } = await mount(
+			<Composer
+				busy={false}
+				value=""
+				onChange={() => {}}
+				onSend={() => {}}
+				onStop={() => {}}
+				canSend={false}
+				chatId="chat-1"
+				sessionLabel="Luyện giải tích"
+			/>,
+		);
+
+		await act(async () => {
+			host.querySelector<HTMLButtonElement>('[data-testid="phone-upload"]')!.click();
+			await new Promise((r) => setTimeout(r, 40));
+		});
+		const dialog = dom.document.body.querySelector('[data-testid="phone-upload-dialog"]')!;
+		assert.equal(captureCreateCount, 1);
+		assert.match(dialog.textContent ?? "", /https:\/\/study\.khoivahaanh\.dev\/mobile\?capture=cap-fix-1/);
+
+		// Switch to Quick HTTPS -> must NOT re-create capture or snap back to Named Tunnel
+		await act(async () => {
+			dialog.querySelector<HTMLButtonElement>('[data-testid="phone-mode-tunnel"]')!.click();
+			await new Promise((r) => setTimeout(r, 40));
+		});
+		assert.equal(quickForced, true);
+		assert.equal(captureCreateCount, 1, "capture must not be recreated when switching tabs");
+		assert.equal(dialog.querySelector('[data-testid="phone-mode-tunnel"]')?.getAttribute("aria-pressed"), "true");
+
+		// After poll completes, Quick HTTPS QR renders with ?capture=cap-fix-1
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 900));
+		});
+		assert.equal(dialog.querySelector('[data-testid="phone-mode-tunnel"]')?.getAttribute("aria-pressed"), "true");
+		assert.match(dialog.textContent ?? "", /https:\/\/quick-cap\.trycloudflare\.com\/p\/tok-cap\?capture=cap-fix-1/);
+
+		const doneBtn = Array.from(dialog.querySelectorAll("button")).find((b) => b.textContent?.includes("Done"))!;
+		await act(async () => {
+			doneBtn.click();
+			await new Promise((r) => setTimeout(r, 30));
+		});
+	});
 });
