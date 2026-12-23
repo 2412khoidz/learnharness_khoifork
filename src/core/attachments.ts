@@ -100,29 +100,36 @@ export function buildPhoneTunnelUploadUrl(tunnelBaseUrl: string, token: string):
 /** Extract real uploaded image Files/Blobs from a DataTransfer without touching mock text-only paste events. */
 export function extractClipboardImageFiles(clipboardData: Pick<DataTransfer, "items" | "files"> | null | undefined): File[] {
 	if (!clipboardData) return [];
+	// Chromium/Electron exposes the same clipboard image through separate JS File
+	// wrappers in `files` and `items`. Deduplicate across the two lists by
+	// metadata while preserving intentional repeats inside a single list.
+	const key = (file: File) => JSON.stringify([file.name, file.size, file.type]);
 	const out: File[] = [];
-	const seen = new Set<File>();
+	const remainingMatches = new Map<string, number>();
+	const files = clipboardData.files;
+	if (files && typeof files.length === "number") {
+		for (let i = 0; i < files.length; i++) {
+			const file = files[i];
+			if (file && file.type.startsWith("image/") && file.size > 0) {
+				out.push(file);
+				const signature = key(file);
+				remainingMatches.set(signature, (remainingMatches.get(signature) ?? 0) + 1);
+			}
+		}
+	}
 	const items = clipboardData.items;
 	if (items && typeof items.length === "number") {
 		for (let i = 0; i < items.length; i++) {
 			const item = items[i];
 			if (!item || item.kind !== "file" || typeof item.getAsFile !== "function") continue;
 			if (!item.type.startsWith("image/")) continue;
-			const file = item.getAsFile();
-			if (file && file.size > 0 && !seen.has(file)) {
-				seen.add(file);
-				out.push(file);
-			}
-		}
-	}
-	const files = clipboardData.files;
-	if (files && typeof files.length === "number") {
-		for (let i = 0; i < files.length; i++) {
-			const file = files[i];
-			if (file && file.type.startsWith("image/") && file.size > 0 && !seen.has(file)) {
-				seen.add(file);
-				out.push(file);
-			}
+			let file = item.getAsFile();
+			if (!file || file.size <= 0) continue;
+			if (!file.type) file = new File([file], file.name, { type: item.type, lastModified: file.lastModified });
+			const signature = key(file);
+			const matches = remainingMatches.get(signature) ?? 0;
+			if (matches > 0) remainingMatches.set(signature, matches - 1);
+			else out.push(file);
 		}
 	}
 	return out;

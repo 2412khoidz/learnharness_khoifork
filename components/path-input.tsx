@@ -315,9 +315,10 @@ export const PathInput = React.forwardRef<HTMLDivElement, PathInputProps>(functi
 		function paste(event: ClipboardEvent) {
 			if (event.defaultPrevented) return;
 			callbacks.current.onPasteImages?.(event);
+			const claimedImages = event.defaultPrevented;
 			event.preventDefault();
 			const text = event.clipboardData?.getData("text/plain") ?? "";
-			const images = text === "" && callbacks.current.fileInsertion
+			const images = !claimedImages && text === "" && callbacks.current.fileInsertion
 				? extractClipboardImageFiles(event.clipboardData)
 				: [];
 			if (images.length > 0) {

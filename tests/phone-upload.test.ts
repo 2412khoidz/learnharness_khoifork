@@ -127,6 +127,23 @@ describe("clipboard and URL pure helpers", () => {
 			files: [pngFile, txtFile] as unknown as FileList,
 		};
 		assert.deepEqual(extractClipboardImageFiles(transfer), [pngFile]);
+
+		// Distinct JS File wrapper instances for the same clipboard image across
+		// `items` and `files` (as Chromium/Electron emits) must collapse to one.
+		const itemWrapper = new File([VALID_PNG], "image.png", { type: "image/png" });
+		const fileWrapper = new File([VALID_PNG], "image.png", { type: "image/png" });
+		assert.deepEqual(extractClipboardImageFiles({
+			items: [{ kind: "file", type: "image/png", getAsFile: () => itemWrapper }] as unknown as DataTransferItemList,
+			files: [fileWrapper] as unknown as FileList,
+		}), [fileWrapper]);
+
+		// Intentional duplicates inside a single list are preserved.
+		const dupA = new File([VALID_PNG], "image.png", { type: "image/png" });
+		const dupB = new File([VALID_PNG], "image.png", { type: "image/png" });
+		assert.deepEqual(extractClipboardImageFiles({
+			items: [{ kind: "file", type: "image/png", getAsFile: () => itemWrapper }] as unknown as DataTransferItemList,
+			files: [dupA, dupB] as unknown as FileList,
+		}), [dupA, dupB]);
 	});
 });
 

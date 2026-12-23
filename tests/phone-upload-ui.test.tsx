@@ -128,6 +128,66 @@ describe("PathInput Ctrl+V clipboard image paste", () => {
 		assert.equal(readPathInput(editor), "See `C:\\data\\attachments\\paste-1.png` now");
 	});
 
+	it("skips /api/attachments upload and path-chip insertion when onPasteImages already claimed the image", async () => {
+		const calls: string[] = [];
+		globalThis.fetch = (async (input: RequestInfo | URL) => {
+			calls.push(String(input));
+			return new Response(JSON.stringify({ path: "C:\\data\\attachments\\should-not-upload.png" }), { status: 200 });
+		}) as typeof fetch;
+
+		let claimed = 0;
+		function NativeImageInputHarness() {
+			const [value, setValue] = useState("");
+			return (
+				<PathInput
+					value={value}
+					onValueChange={setValue}
+					onPasteImages={(event) => {
+						claimed++;
+						event.preventDefault();
+					}}
+				/>
+			);
+		}
+
+		const { dom, host } = await mount(<NativeImageInputHarness />);
+		const editor = host.querySelector<HTMLDivElement>("[data-file-path-input]")!;
+		editor.focus();
+
+		const file = new File([PNG_BYTES], "clip.png", { type: "image/png" });
+		const imageOnlyPaste = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+		Object.assign(imageOnlyPaste, {
+			clipboardData: {
+				getData: () => "",
+				items: [{ kind: "file", type: "image/png", getAsFile: () => new File([PNG_BYTES], "clip.png", { type: "image/png" }) }],
+				files: [file],
+			},
+		});
+		await act(async () => {
+			editor.dispatchEvent(imageOnlyPaste);
+			await new Promise((r) => setTimeout(r, 25));
+		});
+		assert.equal(claimed, 1);
+		assert.deepEqual(calls, []);
+		assert.equal(readPathInput(editor), "");
+
+		const mixedPaste = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+		Object.assign(mixedPaste, {
+			clipboardData: {
+				getData: (t: string) => t === "text/plain" ? "kept text" : "",
+				items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+				files: [file],
+			},
+		});
+		await act(async () => {
+			editor.dispatchEvent(mixedPaste);
+			await new Promise((r) => setTimeout(r, 25));
+		});
+		assert.equal(claimed, 2);
+		assert.deepEqual(calls, []);
+		assert.equal(readPathInput(editor), "kept text");
+	});
+
 	it("prefers text/plain over image when both are present and skips upload when fileInsertion=false", async () => {
 		let fetchCount = 0;
 		globalThis.fetch = (async () => {
