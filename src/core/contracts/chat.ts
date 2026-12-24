@@ -385,5 +385,7 @@ export interface ArtifactPartProps {
 		 *  the modelSolution committed at POSE time, folded onto the part by
 		 *  projectView — the reveal is never re-authored. */
 		reveal?: unknown;
+		/** Persisted assistant message ID for tutor text selection (Cite/Ask/Notes). */
+		sourceMessageId?: string;
 	};
 }

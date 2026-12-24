@@ -65,10 +65,13 @@ export function ProblemCard({ part }: ArtifactPartProps) {
 	// renders — only the call's statement.
 	const input = (part.input ?? {}) as { statement?: string };
 	const statement = typeof input.statement === "string" ? input.statement : "";
+	const sourceId = typeof part.sourceMessageId === "string" && !part.sourceMessageId.startsWith("c_")
+		? part.sourceMessageId
+		: undefined;
 	return (
 		<div data-testid="problem-card" className="lh-card-enter rounded-xl border bg-card p-4">
 			<div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Problem</div>
-			<div className="lh-prose text-[15px]">
+			<div data-source-message-id={sourceId} className="lh-prose lh-source-passage text-[15px]">
 				<ToolContentResponse>{statement}</ToolContentResponse>
 			</div>
 		</div>
@@ -106,6 +109,9 @@ export function ConcludeCard({ part }: ArtifactPartProps) {
 	const verdict = typeof input.verdict === "string" ? input.verdict : "";
 	const reveal =
 		typeof part.reveal === "string" ? part.reveal : typeof input.solutionReveal === "string" ? input.solutionReveal : "";
+	const sourceId = typeof part.sourceMessageId === "string" && !part.sourceMessageId.startsWith("c_")
+		? part.sourceMessageId
+		: undefined;
 
 	// The dismissal synthesis: no verdict, no reveal — one muted line (the
 	// learner clicked; the record needs only the fact).
@@ -131,7 +137,7 @@ export function ConcludeCard({ part }: ArtifactPartProps) {
 			{/* The verdict — plain prose under the heading, no 'Verdict:' label
 			    (owner round 3): the same quiet 50% register as quiz explanations. */}
 			{verdict.length > 0 && (
-				<div className="text-sm text-foreground/50">
+				<div data-source-message-id={sourceId} className="lh-source-passage text-sm text-foreground/50">
 					<ToolContentResponse>{verdict}</ToolContentResponse>
 				</div>
 			)}
@@ -142,7 +148,7 @@ export function ConcludeCard({ part }: ArtifactPartProps) {
 					<div className="my-3 border-t" />
 					<div>
 						<div className="mb-0.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">Model solution</div>
-						<div className="lh-prose text-[15px]">
+						<div data-source-message-id={sourceId} className="lh-prose lh-source-passage text-[15px]">
 							<ToolContentResponse>{reveal}</ToolContentResponse>
 						</div>
 					</div>

@@ -177,6 +177,47 @@ describe("the practice transcript cards", () => {
 		assert.doesNotMatch(html, /The solution/);
 	});
 
+	it("ProblemCard and ConcludeCard expose persisted sourceMessageId only on quotable prose", () => {
+		const problemHtml = renderToStaticMarkup(
+			<ProblemCard
+				part={part({
+					sourceMessageId: "m_p1",
+					input: { statement: "Prove the parity claim." },
+				})}
+			/>,
+		);
+		const problemDoc = parseHTML(problemHtml).document;
+		const problemSources = [...problemDoc.querySelectorAll('[data-source-message-id="m_p1"]')];
+		assert.equal(problemSources.length, 1);
+		assert.equal(problemSources[0]!.textContent?.trim(), "Prove the parity claim.");
+
+		const streamingHtml = renderToStaticMarkup(
+			<ProblemCard
+				part={part({
+					sourceMessageId: "c_live",
+					input: { statement: "Streaming problem." },
+				})}
+			/>,
+		);
+		assert.equal(parseHTML(streamingHtml).document.querySelector("[data-source-message-id]"), null);
+
+		const concludeHtml = renderToStaticMarkup(
+			<ConcludeCard
+				part={part({
+					type: "tool-conclude",
+					sourceMessageId: "m_c1",
+					input: { outcome: "solvedWithHints", verdict: "Used Lagrange first.", rung: "R1" },
+					reveal: "Define G(x) = (x^2 + 1) f(x).",
+				})}
+			/>,
+		);
+		const concludeDoc = parseHTML(concludeHtml).document;
+		const concludeSources = [...concludeDoc.querySelectorAll('[data-source-message-id="m_c1"]')];
+		assert.equal(concludeSources.length, 2);
+		assert.equal(concludeSources[0]!.textContent?.trim(), "Used Lagrange first.");
+		assert.equal(concludeSources[1]!.textContent?.trim(), "Define G(x) = (x^2 + 1) f(x).");
+	});
+
 	it("ThinkingCard: one label, right side, expanded arrival (owner round, 2026-10-07)", () => {
 		const trace = renderToStaticMarkup(<ThinkingCard data={{ problemCallId: "c", commit: false, text: "stuck at step two" }} />);
 		assert.match(trace, /YOUR THINKING/);

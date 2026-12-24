@@ -1969,14 +1969,14 @@ export function Chat({
 		return id ? { id, kind, streaming, author } : undefined;
 	};
 
-	const renderAssistantPart = (part: LhViewPart, key: TranscriptEntry["key"]): TranscriptEntry[] => {
+	const renderAssistantPart = (part: LhViewPart, key: TranscriptEntry["key"], stepSourceId?: string): TranscriptEntry[] => {
 		const streaming = part.state === "input-streaming" || (part.id !== undefined && part.id === activeMarkdownPartId);
 		const entry = (node: ReactNode, kind: TranscriptEntryKind, actionKind?: PluginTranscriptEntry["kind"], before?: TranscriptEntry | null): TranscriptEntry[] => {
 			const item = { key, kind, node, rail: actionKind !== undefined, descriptor: actionKind
 				? describeEntry(part, actionKind, "part", streaming, actionKind === "message" ? "tutor" : undefined) : undefined };
 			return before ? [{ ...before, rail: true, descriptor: describeEntry(part, "thinking", "reading", false, "learner") }, item] : [item];
 		};
-		if (part.pluginProblem) return entry(<ProblemCard part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />, "block", "problem");
+		if (part.pluginProblem) return entry(<ProblemCard part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "", ...(stepSourceId ? { sourceMessageId: stepSourceId } : {}) }} />, "block", "problem");
 		if (part.pluginQuestion) {
 			const shownInDock = part.pluginQuestion.status === "posed" && part.pluginQuestion.snapshot.questionId === pendingPlugin?.questionId;
 			const presentation = pluginQuestionTranscript(part, shownInDock);
@@ -2064,7 +2064,10 @@ export function Chat({
 			}
 			default: {
 				const tool = part.type.startsWith("tool-") ? transcriptToolPresentation(part) : undefined;
-				return tool?.visibility ? entry(<ToolPartRenderer part={part} />, tool.visibility, tool.entryKind) : [];
+				const renderedPart = stepSourceId && (part.type === "tool-problem" || part.type === "tool-conclude")
+					? { ...part, sourceMessageId: stepSourceId }
+					: part;
+				return tool?.visibility ? entry(<ToolPartRenderer part={renderedPart} />, tool.visibility, tool.entryKind) : [];
 			}
 		}
 	};
@@ -2151,7 +2154,7 @@ export function Chat({
 				thoughtFromThisTurn ||= sourceId !== undefined && !canonicalSourceIds.has(sourceId);
 				continue;
 			}
-			for (const entry of renderAssistantPart(part, transcriptIds.part(part) ?? part.id ?? pi)) add(entry);
+			for (const entry of renderAssistantPart(part, transcriptIds.part(part) ?? part.id ?? pi, sourceId)) add(entry);
 		}
 		flushThinking(end === m.parts.length);
 		if (end === m.parts.length) {
