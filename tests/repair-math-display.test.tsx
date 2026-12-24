@@ -199,8 +199,9 @@ describe("practice display surfaces", () => {
 
 	it("does not change the collapsed preview, dismissal or global prose renderer", () => {
 		const preview = renderToStaticMarkup(dock({ statement: doubled }, false));
-		assert.ok(preview.includes(doubled));
-		assert.deepEqual(math(preview).annotations, []);
+		const barHtml = parseHTML(preview).document.querySelector('[data-testid="practice-dock-bar"]')!.outerHTML;
+		assert.ok(barHtml.includes(doubled));
+		assert.deepEqual(math(barHtml).annotations, []);
 		const dismissed = renderToStaticMarkup(<ConcludeCard part={part({ outcome: "dismissed", verdict: doubled }, { reveal: doubled })} />);
 		assert.ok(dismissed.includes("Problem dismissed."));
 		assert.deepEqual(math(dismissed).annotations, []);

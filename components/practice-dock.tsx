@@ -138,7 +138,6 @@ export function PracticeDock({ viewReader, problemCallId, chatId = null, session
 	/* ── the collapsed bar ── */
 	const bar = (
 			<button
-				ref={element => { if (!customInput) rootRef.current = element; }}
 				type="button"
 				data-testid="practice-dock-bar"
 				onClick={onExpand}
@@ -149,9 +148,10 @@ export function PracticeDock({ viewReader, problemCallId, chatId = null, session
 				<span className="min-w-0 flex-1 truncate">{input.statement}</span>
 			</button>
 		);
-	if (!expanded && !customInput) return bar;
 
 	/* ── the expanded form ── */
+	// Keep the form mounted while collapsed (hidden) so a half-written trace
+	// survives scrolling and Cite remains available from scrolled-up passages.
 	return (
 		<div ref={element => { rootRef.current = element; }} data-testid="practice-dock" data-problem={problemCallId}>
 			{!expanded && bar}
@@ -222,7 +222,7 @@ export function PracticeDock({ viewReader, problemCallId, chatId = null, session
 						editorRef={inputRef}
 						clipboard={onPrepareSubmission && !customInput ? clipboard : undefined}
 						chatId={chatId}
-						sessionLabel={sessionLabel || input.statement.slice(0, 48)}
+						sessionLabel={sessionLabel || (typeof input.statement === "string" ? input.statement.slice(0, 48) : undefined)}
 						dockKind="practice"
 						compact
 						disabled={compactionRunning || preparing}

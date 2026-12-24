@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react";
 import { serializeCitation, withCitationComment } from "@/src/core";
 import { AnchoredPopover } from "./anchored-popover";
-import type { CloseOutcome } from "./interaction-layers";
+import { isInteractionElementVisible, type CloseOutcome } from "./interaction-layers";
 import { CitationCommentEditor, commentDismissalOutcome, type CommentDismissal } from "./citation-comment-editor";
 import type { CitationEditTarget } from "./citation-actions";
 import { highlightRange } from "./citation-source";
@@ -28,7 +28,15 @@ export function CitationCommentPopover({ target, transcript, composer, onClose, 
 	const sourceRange = () => (transcript ? resolveCitationRange(transcript, citation.messageId, citation) : null);
 	const chipHost = () => target.host?.isConnected ? target.host
 		: Array.from(composer()?.querySelectorAll<HTMLElement>(`[${PATH_SOURCE_ATTRIBUTE}]`) ?? []).find((host) => host.getAttribute(PATH_SOURCE_ATTRIBUTE) === target.link) ?? null;
-	anchorRef.current = chipHost() ?? composer();
+	// When the target dock is scroll-collapsed, its chip lives inside a hidden
+	// subtree; anchor availability on the visible quoted passage instead so
+	// Escape / outside-click / focus-out stay live.
+	const chip = chipHost();
+	const visibleChip = chip && isInteractionElementVisible(chip) ? chip : null;
+	const sourceNode = !visibleChip ? sourceRange()?.startContainer : null;
+	const sourceElement = sourceNode ? (sourceNode.nodeType === 1 ? sourceNode as HTMLElement : sourceNode.parentElement) : null;
+	const visibleSource = sourceElement && isInteractionElementVisible(sourceElement) ? sourceElement : null;
+	anchorRef.current = visibleChip ?? visibleSource ?? chip ?? composer();
 
 	const update = (source: string | null) => {
 		const root = composer();

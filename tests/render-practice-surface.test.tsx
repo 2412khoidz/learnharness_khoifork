@@ -64,7 +64,7 @@ describe("PracticeDock", () => {
 		assert.match(html, /disabled/);
 	});
 
-	it("collapsed: the slim bar carries the statement excerpt", () => {
+	it("collapsed: the slim bar carries the statement excerpt and keeps the thinking field mounted hidden for Cite", () => {
 		const html = renderToStaticMarkup(
 			<PracticeDock
 				problemCallId="call_p1"
@@ -76,6 +76,10 @@ describe("PracticeDock", () => {
 		);
 		assert.match(html, /data-testid="practice-dock-bar"/);
 		assert.match(html, /Show that the sum is even\./);
+		const doc = parseHTML(html).document;
+		const field = doc.querySelector('[data-testid="practice-dock"] [data-file-path-input]');
+		assert.ok(field, "hidden thinking input stays mounted so Cite stays visible when scrolled up");
+		assert.ok(field.closest("[hidden]"), "thinking input stays hidden while collapsed");
 	});
 });
 
