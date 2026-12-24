@@ -1,11 +1,22 @@
 "use strict";
 
+const DOWNLOADABLE_IMAGE_URL = /^(?:data:image\/|blob:|https?:\/\/)/i;
+
 /** Electron shows no context menu by default, so the spellchecker's
  * suggestions were unreachable. Editable fields get the suggestions and the
- * standard edit commands; other right-clicks keep no menu. Renderer menus
- * that call preventDefault() never reach the "context-menu" event. */
+ * standard edit commands; images get Copy/Save actions; other right-clicks
+ * keep no menu. Renderer menus that call preventDefault() never reach the
+ * "context-menu" event. */
 function contextMenuTemplate(params, webContents) {
-	if (!params.isEditable) return null;
+	if (!params.isEditable) {
+		if (params.mediaType !== "image") return null;
+		const canCopyImage = params.hasImageContents !== false && Number.isFinite(params.x) && Number.isFinite(params.y);
+		const canSaveImage = typeof params.srcURL === "string" && DOWNLOADABLE_IMAGE_URL.test(params.srcURL);
+		return [
+			{ label: "Copy image", enabled: canCopyImage, click: () => webContents.copyImageAt(params.x, params.y) },
+			{ label: "Save image as…", enabled: canSaveImage, click: () => webContents.downloadURL(params.srcURL) },
+		];
+	}
 	const template = [];
 	if (params.misspelledWord) {
 		const suggestions = params.dictionarySuggestions ?? [];

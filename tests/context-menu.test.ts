@@ -16,6 +16,8 @@ function fixture() {
 	const calls: unknown[][] = [];
 	const webContents = Object.assign(new EventEmitter(), {
 		replaceMisspelling: (word: string) => calls.push(["replaceMisspelling", word]),
+		copyImageAt: (x: number, y: number) => calls.push(["copyImageAt", x, y]),
+		downloadURL: (url: string) => calls.push(["downloadURL", url]),
 		session: { addWordToSpellCheckerDictionary: (word: string) => calls.push(["addWord", word]) },
 	});
 	return { webContents, calls };
@@ -28,6 +30,20 @@ function shape(template: Item[]) {
 it("non-editable right-clicks keep no menu", () => {
 	const { webContents } = fixture();
 	assert.equal(contextMenuTemplate({ isEditable: false, misspelledWord: "", dictionarySuggestions: [], editFlags: allEdits }, webContents), null);
+});
+
+it("right-clicking an image offers Copy image and Save image as…", () => {
+	const { webContents, calls } = fixture();
+	const srcURL = "data:image/jpeg;base64,/9j/4AAQ";
+	const template: Item[] = contextMenuTemplate({ isEditable: false, mediaType: "image", srcURL, hasImageContents: true, x: 42, y: 84 }, webContents);
+	assert.deepEqual(shape(template), ["Copy image", "Save image as…"]);
+	assert.deepEqual(template.map((item) => item.enabled), [true, true]);
+	template[0]!.click!();
+	template[1]!.click!();
+	assert.deepEqual(calls, [["copyImageAt", 42, 84], ["downloadURL", srcURL]]);
+
+	const disabled: Item[] = contextMenuTemplate({ isEditable: false, mediaType: "image", srcURL: "javascript:alert(1)", hasImageContents: false, x: 10, y: 20 }, webContents);
+	assert.deepEqual(shape(disabled), ["Copy image (disabled)", "Save image as… (disabled)"]);
 });
 
 it("an editable field offers the edit commands, enabled by the renderer's edit flags", () => {

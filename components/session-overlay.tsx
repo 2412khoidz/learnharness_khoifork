@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { MaximizeIcon, MinusIcon, PlusIcon } from "lucide-react";
+import { DownloadIcon, MaximizeIcon, MinusIcon, PlusIcon, RotateCwIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { fitGraphView, fitZoomFor, zoomedGraphView, type Viewport } from "@/components/pan-zoom";
 import { renderMermaid, resolvedChartFont } from "@/components/mermaid-render";
@@ -40,6 +40,23 @@ export interface SessionImage {
 	height: number;
 	label?: string;
 	opener?: HTMLButtonElement;
+}
+
+export function suggestedImageFilename(image: Pick<SessionImage, "src" | "label">): string {
+	const mimeMatch = /^data:image\/([a-z0-9.+-]+)[;,]/i.exec(image.src);
+	const rawSubtype = mimeMatch?.[1]?.toLowerCase() ?? "";
+	const ext = rawSubtype === "jpeg" ? "jpg"
+		: rawSubtype === "svg+xml" ? "svg"
+		: /^[a-z0-9]+$/.test(rawSubtype) ? rawSubtype
+		: "png";
+	const base = (image.label ?? "")
+		.trim()
+		.replace(/[\\/:*?"<>|]+/g, "-")
+		.replace(/\s+/g, "-")
+		.replace(/-+/g, "-")
+		.replace(/^-|-$/g, "");
+	if (!base) return `chronoharness-image.${ext}`;
+	return /\.[a-z0-9]{2,5}$/i.test(base) ? base : `${base}.${ext}`;
 }
 
 export const SessionMermaidContext = createContext<{
@@ -188,7 +205,15 @@ export function MermaidOverlay({
 		return () => ro.disconnect();
 	}, []);
 
-	const box = useMemo(() => image ? { w: image.width, h: image.height } : svg ? chartSize(svg) : { w: 0, h: 0 }, [svg, image]);
+	const [rotation, setRotation] = useState(0);
+	const box = useMemo(() => {
+		if (image) {
+			return rotation % 180 === 0
+				? { w: image.width, h: image.height }
+				: { w: image.height, h: image.width };
+		}
+		return svg ? chartSize(svg) : { w: 0, h: 0 };
+	}, [svg, image, rotation]);
 	const mediaName = image ? "Image" : "Diagram";
 	const fitLabel = image ? "Fit image to view" : "Fit diagram to view";
 	const fitZoom = useMemo(() => fitZoomFor(box, size), [box, size]);
@@ -198,6 +223,11 @@ export function MermaidOverlay({
 	const atFloor = view.zoom <= fitZoom + 1e-9;
 	const [settled, setSettled] = useState(false);
 	const [panning, setPanning] = useState(false);
+
+	useEffect(() => {
+		setRotation(0);
+		userAdjustedRef.current = false;
+	}, [image?.src]);
 
 	useEffect(() => {
 		if (atFloor) userAdjustedRef.current = false;
@@ -265,6 +295,21 @@ export function MermaidOverlay({
 		if (!size.w || !size.h) return;
 		setView(fitGraphView(box, size, fitZoom));
 	};
+	const rotateImage = () => {
+		if (!image) return;
+		userAdjustedRef.current = false;
+		setRotation((deg) => (deg + 90) % 360);
+	};
+	const saveImage = () => {
+		if (!image) return;
+		const link = document.createElement("a");
+		link.href = image.src;
+		link.download = suggestedImageFilename(image);
+		link.style.display = "none";
+		document.body.appendChild(link);
+		link.click();
+		link.remove();
+	};
 
 	return (
 		<InteractionLayerOwner.Provider value={layer.id}>
@@ -294,6 +339,7 @@ export function MermaidOverlay({
 							className="absolute top-0 left-0 origin-top-left"
 							style={{
 								width: `${box.w}px`,
+								height: image ? `${box.h}px` : undefined,
 								transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
 								// Hidden until the first fit has APPLIED: the fit runs in an
 							// effect (after paint), and the chart would otherwise flash
@@ -313,7 +359,21 @@ export function MermaidOverlay({
 							{image ? (
 								// Reuse the figure viewport without re-encoding or inverting raster bytes.
 								// eslint-disable-next-line @next/next/no-img-element
-								<img src={image.src} alt={image.label ?? "Submitted image"} draggable={false} className="block h-auto w-full" />
+								<img
+									src={image.src}
+									alt={image.label ?? "Submitted image"}
+									draggable={false}
+									data-rotation={rotation}
+									className="block max-w-none"
+									style={rotation === 0 ? { width: "100%", height: "auto" } : {
+										position: "absolute",
+										top: "50%",
+										left: "50%",
+										width: `${image.width}px`,
+										height: `${image.height}px`,
+										transform: `translate(-50%, -50%) rotate(${rotation}deg)`,
+									}}
+								/>
 							) : rawSvg !== undefined ? (
 								<div
 									data-lh-overlay-chart
@@ -333,6 +393,30 @@ export function MermaidOverlay({
 						<div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-wrap items-end justify-between gap-2 p-2">
 							<span className="min-w-0 text-xs text-muted-foreground/60">Drag to pan · scroll to zoom</span>
 							<div className="ml-auto flex max-w-full flex-wrap justify-end gap-1">
+								{image && (
+									<>
+										<Hint label="Rotate 90°" side="bottom">
+<button
+											type="button"
+											aria-label="Rotate image 90°"
+											onClick={rotateImage}
+											className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+										>
+											<RotateCwIcon className="size-3.5" />
+										</button>
+</Hint>
+										<Hint label="Save image" side="bottom">
+<button
+											type="button"
+											aria-label="Save image"
+											onClick={saveImage}
+											className="pointer-events-auto flex size-7 items-center justify-center rounded-md border border-border/70 bg-card/80 text-muted-foreground backdrop-blur transition-colors hover:bg-accent hover:text-foreground"
+										>
+											<DownloadIcon className="size-3.5" />
+										</button>
+</Hint>
+									</>
+								)}
 								<Hint label="Zoom out" side="bottom">
 <button
 									type="button"
