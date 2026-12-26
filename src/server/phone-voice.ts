@@ -35,6 +35,7 @@ async function lessonTurn(chatId: string, request: Request) {
 }
 
 const chatRoute = /^\/api\/chats\/([a-zA-Z0-9_-]{1,150})\/(oral-exam(?:\/feedback)?|voice-lesson)$/;
+const deckItemRoute = /^\/api\/oral-exam\/decks\/([A-Za-z0-9_-]{1,80})$/;
 
 /** Exact allowlist beneath the paired phone token. This is not a proxy for arbitrary desktop routes. */
 export async function dispatchPhoneVoice(request: Request, ownedExams: Set<string>): Promise<Response> {
@@ -42,6 +43,15 @@ export async function dispatchPhoneVoice(request: Request, ownedExams: Set<strin
 	const { pathname } = url;
 	const method = request.method;
 	if (method === "GET" && pathname === "/api/models") return Response.json(modelCatalog());
+	if (method === "GET" && pathname === "/api/oral-exam/decks") {
+		return (await import("../../app/api/oral-exam/decks/route.ts")).GET();
+	}
+	const deckMatch = deckItemRoute.exec(pathname);
+	if (deckMatch && (method === "GET" || method === "DELETE")) {
+		const route = await import("../../app/api/oral-exam/decks/[id]/route.ts");
+		const params = { params: Promise.resolve({ id: deckMatch[1]! }) };
+		return method === "GET" ? route.GET(request, params) : route.DELETE(request, params);
+	}
 
 	if (pathname === "/api/voice-lesson/mobile" && (method === "GET" || method === "POST")) {
 		const chatId = url.searchParams.get("chatId") ?? "";
@@ -57,10 +67,18 @@ export async function dispatchPhoneVoice(request: Request, ownedExams: Set<strin
 				return (await import("../../app/api/oral-exam/token/route.ts")).POST();
 			case "/api/voice-lesson/token":
 				return (await import("../../app/api/voice-lesson/token/route.ts")).POST(request);
+			case "/api/voice-lesson/speech":
+				return (await import("../../app/api/voice-lesson/speech/route.ts")).POST(request);
 			case "/api/oral-exam/source":
 				return (await import("../../app/api/oral-exam/source/route.ts")).POST(request);
 			case "/api/oral-exam/follow-up":
 				return (await import("../../app/api/oral-exam/follow-up/route.ts")).POST(request);
+			case "/api/oral-exam/decks":
+				return (await import("../../app/api/oral-exam/decks/route.ts")).POST(request);
+			case "/api/oral-exam/speaking-stt":
+				return (await import("../../app/api/oral-exam/speaking-stt/route.ts")).POST(request);
+			case "/api/oral-exam/speaking-grade":
+				return (await import("../../app/api/oral-exam/speaking-grade/route.ts")).POST(request);
 			case "/api/chats": {
 				const body = await request.json().catch(() => null) as { oralExamTopic?: unknown; oralExamSourceChatId?: unknown } | null;
 				if (typeof body?.oralExamTopic !== "string" || !body.oralExamTopic.trim()) return invalid("Thiếu chủ đề vấn đáp.", 400);

@@ -263,6 +263,31 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
   .phone-voice-form .field { font-size:16px; }
   .phone-voice-controls { display:flex; gap:6px; flex-wrap:wrap; padding:8px 0; }
   #phone-voice-transcript { white-space:pre-wrap; overflow-wrap:anywhere; }
+  .sp-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:6px 0; }
+  .sp-tile { text-align:left; border:1px solid var(--border); background:var(--card); border-radius:10px; padding:9px 10px; cursor:pointer; display:flex; flex-direction:column; gap:3px; color:inherit; font:inherit; }
+  .sp-tile.active { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); background:var(--bg); }
+  .sp-tile-head { display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:11px; color:var(--muted); }
+  .sp-tile-title { font-size:13px; font-weight:600; line-height:1.25; }
+  .sp-badge { font-size:11px; padding:1px 6px; border-radius:999px; border:1px solid var(--border); font-family:ui-monospace,monospace; }
+  .sp-badge.ok { border-color:#16a34a66; color:#15803d; background:#16a34a14; }
+  .sp-badge.mid { border-color:#d9770666; color:#b45309; background:#d9770614; }
+  .sp-card { border:1px solid var(--border); border-radius:12px; background:var(--card); padding:12px; display:grid; gap:8px; margin-top:8px; }
+  .sp-parts { display:flex; gap:6px; font-size:12px; font-family:ui-monospace,monospace; }
+  .sp-part { padding:2px 8px; border-radius:999px; border:1px solid var(--border); color:var(--muted); }
+  .sp-part.cur { border-color:var(--accent); color:var(--accent); font-weight:600; }
+  .sp-part.done { border-color:#16a34a66; color:#15803d; background:#16a34a12; }
+  .sp-timer { font-family:ui-monospace,monospace; font-size:22px; font-weight:700; }
+  .sp-timer.ok { color:#15803d; }
+  .sp-timer.warn { color:#b45309; }
+  .sp-meter { height:8px; width:100%; border-radius:999px; background:var(--border); overflow:hidden; }
+  .sp-meter-fill { height:100%; background:var(--accent); transition:width 120ms linear; }
+  .sp-big-btn { min-height:46px; font-size:15px; font-weight:600; }
+  .sp-score-num { font-family:ui-monospace,monospace; font-size:28px; font-weight:700; }
+  .sp-check-row { display:flex; gap:8px; align-items:flex-start; font-size:13px; }
+  .sp-corr { border:1px solid var(--border); border-radius:8px; padding:8px; background:var(--bg); font-size:13px; display:grid; gap:3px; }
+  .sp-corr-said { color:var(--muted); text-decoration:line-through; }
+  .sp-audio-row { border:1px solid var(--border); border-radius:8px; padding:8px; background:var(--bg); display:grid; gap:6px; font-size:12px; }
+  .sp-audio-row audio { width:100%; height:36px; }
   .l-card { min-width: 0; max-width: 100%; overflow-x: hidden; padding: 12px 13px; border-radius: 14px; border: 1px solid var(--border); background: var(--card); margin-bottom: 10px; display: flex; flex-direction: column; gap: 9px; }
   .l-card.is-pending { border-color: var(--accent); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04); }
   .l-tags { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
@@ -687,12 +712,38 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
       <form class="phone-voice-form" id="phone-voice-form">
         <label for="phone-voice-mode">Chế độ</label>
         <select class="field" id="phone-voice-mode">
+          <option value="speaking">Thi nói theo đề (English / Speaking)</option>
           <option value="lesson">Học bằng giọng nói</option>
-          <option value="exam">Ôn vấn đáp</option>
+          <option value="exam">Ôn vấn đáp tự do</option>
         </select>
-        <label for="phone-voice-source">Phiên học</label>
-        <select class="field" id="phone-voice-source"><option value="">Chọn phiên học</option></select>
-        <div id="phone-voice-lesson" class="phone-voice-form">
+        <div id="phone-voice-speaking" class="phone-voice-form">
+          <div style="display:flex;gap:6px;align-items:center">
+            <select class="field" id="phone-sp-deck" style="flex:1"></select>
+            <button type="button" class="btn btn-sm" id="phone-sp-random">Bốc đề</button>
+          </div>
+          <p class="muted" id="phone-sp-summary" style="font-size:12px;margin:0"></p>
+          <div class="sp-grid" id="phone-sp-grid"></div>
+          <label for="phone-sp-engine">Chế độ giọng nói</label>
+          <select class="field" id="phone-sp-engine">
+            <option value="gemini-live">Gemini 4 Live (Thi thử chuẩn)</option>
+            <option value="quota-saver">Tiết kiệm quota (STT + Giọng máy)</option>
+          </select>
+          <label for="phone-sp-speed">Tốc độ giám khảo</label>
+          <select class="field" id="phone-sp-speed">
+            <option value="slow">Chậm rõ (A2)</option>
+            <option value="normal">Tự nhiên</option>
+          </select>
+          <label for="phone-sp-model">Model chấm điểm</label>
+          <select class="field" id="phone-sp-model"><option value="">Mặc định (Gemini chấm kèm âm thanh)</option></select>
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px">
+            <input type="checkbox" id="phone-sp-subtitles"> Hiện sẵn chữ câu hỏi giám khảo
+          </label>
+        </div>
+        <div id="phone-voice-source-wrap" class="phone-voice-form hidden">
+          <label for="phone-voice-source">Phiên học</label>
+          <select class="field" id="phone-voice-source"><option value="">Chọn phiên học</option></select>
+        </div>
+        <div id="phone-voice-lesson" class="phone-voice-form hidden">
           <label for="phone-voice-teacher">Model dạy học</label>
           <select class="field" id="phone-voice-teacher">
             <option value="session">Model của phiên + giọng Gemini</option>
@@ -700,6 +751,11 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
           </select>
         </div>
         <div id="phone-voice-exam" class="phone-voice-form hidden">
+          <label for="phone-voice-language">Ngôn ngữ</label>
+          <select class="field" id="phone-voice-language">
+            <option value="vi">Tiếng Việt</option>
+            <option value="en">English</option>
+          </select>
           <label for="phone-voice-topic">Chủ đề vấn đáp</label>
           <input class="field" id="phone-voice-topic" maxlength="400" placeholder="Dùng tên phiên nếu để trống">
           <label for="phone-voice-bank">Ngân hàng câu hỏi</label>
@@ -713,8 +769,9 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
           <label for="phone-voice-instructions">Yêu cầu giám khảo</label>
           <textarea class="field" id="phone-voice-instructions" maxlength="2000"></textarea>
         </div>
-        <button type="submit" class="btn btn-primary btn-block" id="phone-voice-start">Bắt đầu</button>
+        <button type="submit" class="btn btn-primary btn-block sp-big-btn" id="phone-voice-start">Bắt đầu</button>
       </form>
+      <div id="phone-sp-stage" class="hidden"></div>
       <div class="phone-voice-controls">
         <button type="button" class="btn btn-sm hidden" id="phone-voice-answer">Nói xong</button>
         <button type="button" class="btn btn-sm hidden" id="phone-voice-pause">Tắt mic</button>

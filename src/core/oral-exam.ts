@@ -29,6 +29,7 @@ export interface OralExamSetup {
 	context?: string;
 	questions?: string[];
 	examinerModel?: EffectiveModelSpec;
+	language?: "vi" | "en";
 }
 
 export function spokenQuestionWords(text: string): string {

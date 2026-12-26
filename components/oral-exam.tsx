@@ -13,6 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ORAL_EXAM_DEFAULT_EXAMINER, ORAL_EXAM_MAX_TOPIC, resolveConversationSpec, resolveSlot, type ChatListItem, type OralExamBankOrder, type OralExamEntry, type OralExamRecord, type OralExamSetup, type OralExamUsage } from "@/src/core";
 import { OralExamBank } from "./oral-exam-bank";
 import { OralExamSession, type OralExamView } from "./oral-exam-session";
+import { SpeakingExamPanel } from "./speaking-exam-panel";
 
 const STATUS = {
 	connecting: "Đang kết nối Gemini Live…",
@@ -75,7 +76,9 @@ export function OralExamHistory({ record, title }: { record: OralExamRecord; tit
 }
 
 export function OralExam({ initialSource = "" }: { initialSource?: string }) {
+	const [panelMode, setPanelMode] = useState<"speaking" | "oral">(initialSource ? "oral" : "speaking");
 	const [topic, setTopic] = useState("");
+	const [language, setLanguage] = useState<"vi" | "en">("vi");
 	const [view, setView] = useState<OralExamView>();
 	const [sourceId, setSourceId] = useState(initialSource);
 	const [instructions, setInstructions] = useState("");
@@ -121,6 +124,7 @@ export function OralExam({ initialSource = "" }: { initialSource?: string }) {
 			const setup: OralExamSetup = {
 				sourceChatId: sourceId || undefined,
 				instructions: instructions.trim(),
+				language,
 				examinerModel: chosenExaminer ? { id: chosenExaminer.id, provider: chosenExaminer.provider } : defaultExaminer,
 			};
 			if (examinerChoice && !chosenExaminer) throw new Error("Model giám khảo đã chọn không còn khả dụng. Hãy chọn lại.");
@@ -158,15 +162,32 @@ export function OralExam({ initialSource = "" }: { initialSource?: string }) {
 		setView(undefined);
 	}
 
+	if (panelMode === "speaking" && !view) {
+		return <SpeakingExamPanel onSwitchTab={() => setPanelMode("oral")} />;
+	}
+
 	if (!view) {
 		return (
 			<section lang="vi" className="flex h-full min-h-0 flex-col">
-				<TopBar />
+				<TopBar>
+					<div className="flex items-center gap-2">
+						<span className="text-sm font-semibold">Ôn vấn đáp tự do</span>
+						<Button type="button" size="sm" variant="outline" onClick={() => setPanelMode("speaking")}>
+							Thi nói theo đề (Speaking)
+						</Button>
+					</div>
+				</TopBar>
 				<div className="flex flex-1 flex-col justify-center overflow-y-auto px-4 py-8">
 					<div className="mx-auto w-full max-w-xl">
 						<h1 className="text-3xl font-semibold tracking-tight">Ôn vấn đáp</h1>
-						<p className="mt-2 text-muted-foreground">Gemini sẽ hỏi từng câu bằng tiếng Việt. Bạn có thể trả lời và ngắt lời bằng giọng nói.</p>
+						<p className="mt-2 text-muted-foreground">Gemini sẽ hỏi từng câu bằng tiếng Việt hoặc tiếng Anh. Bạn có thể trả lời và ngắt lời bằng giọng nói.</p>
 						<form className="mt-6 space-y-3" onSubmit={event => { event.preventDefault(); void start(); }}>
+							<label htmlFor="oral-exam-language" className="block text-sm font-medium">Ngôn ngữ</label>
+							<select id="oral-exam-language" value={language} onChange={event => setLanguage(event.target.value === "en" ? "en" : "vi")}
+								className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm">
+								<option value="vi">Tiếng Việt (kiểm tra miệng / lý thuyết)</option>
+								<option value="en">English (speaking conversation)</option>
+							</select>
 							<label htmlFor="oral-exam-topic" className="text-sm font-medium">Chủ đề</label>
 							<Input id="oral-exam-topic" value={topic} maxLength={ORAL_EXAM_MAX_TOPIC} onChange={event => setTopic(event.target.value)} placeholder="Ví dụ: Triết học" />
 							<label htmlFor="oral-exam-source" className="block text-sm font-medium">Phiên học tham chiếu</label>

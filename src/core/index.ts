@@ -43,6 +43,7 @@ export * from "./prompt-segments.ts";
 export * from "./math-delims.ts";
 export * from "./output-language.ts";
 export * from "./oral-exam.ts";
+export * from "./speaking-exam.ts";
 export * from "./voice-lesson.ts";
 // Wave B (owner-approved 2026-09-26): the native record (LhMessage), the
 // and the input-events contract — all

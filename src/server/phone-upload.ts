@@ -1545,7 +1545,7 @@ function dispatchPhoneCompanionRoutes(
 	if (segments[2] === "voice" && segments[3] === "api") {
 		const pathname = "/" + segments.slice(3).join("/");
 		const method = req.method ?? "GET";
-		if (method !== "GET" && method !== "POST" && method !== "PUT") {
+		if (method !== "GET" && method !== "POST" && method !== "PUT" && method !== "DELETE") {
 			sendJson(res, 405, { error: "Phương thức không được hỗ trợ." }, req);
 			return;
 		}
@@ -1554,8 +1554,15 @@ function dispatchPhoneCompanionRoutes(
 			try {
 				const headers = new Headers();
 				if (typeof req.headers["content-type"] === "string") headers.set("Content-Type", req.headers["content-type"]);
-				const bodyLimit = pathname === "/api/oral-exam/source" ? 20 * 1024 * 1024 + 64 * 1024 : 256 * 1024;
-				const body = method === "GET" ? undefined : Uint8Array.from(await readRequestBytes(req, bodyLimit));
+				const bodyLimit =
+					pathname === "/api/oral-exam/source" || pathname === "/api/oral-exam/decks"
+						? 20 * 1024 * 1024 + 64 * 1024
+						: pathname === "/api/oral-exam/speaking-stt"
+							? 10 * 1024 * 1024 + 64 * 1024
+							: pathname === "/api/oral-exam/speaking-grade"
+								? 8 * 1024 * 1024 + 64 * 1024
+								: 256 * 1024;
+				const body = method === "GET" || method === "DELETE" ? undefined : Uint8Array.from(await readRequestBytes(req, bodyLimit));
 				const { dispatchPhoneVoice } = await import("./phone-voice.ts");
 				const request = new Request("http://127.0.0.1" + pathname + url.search, { method, headers, body });
 				const response = await dispatchPhoneVoice(request, session.voiceExamIds ??= new Set());
