@@ -367,6 +367,10 @@ function mountPhoneVoice() {
 			cap.textContent = view.liveCaption;
 			show(cap, !!view.liveCaption);
 		}
+		const statusLine = document.getElementById("sp-mob-status");
+		if (statusLine && view.stage === "examiner-speaking") {
+			statusLine.textContent = view.examinerThinking ? "Giám khảo đang phản hồi…" : "Giám khảo đang nói…";
+		}
 	}
 
 	function renderSpeakingView(session: SpeakingExamSession, view: SpeakingExamView) {
@@ -618,13 +622,14 @@ function mountPhoneVoice() {
 		}
 
 		const stageLabel =
-			view.stage === "connecting" ? "Đang mở mic và kết nối…"
-			: view.stage === "examiner-speaking" ? "Giám khảo đang nói…"
+			view.stage === "connecting" ? "Đang mở mic và kết nối Gemini 4 Live…"
+			: view.stage === "examiner-speaking" ? (view.examinerThinking ? "Giám khảo đang phản hồi…" : "Giám khảo đang nói…")
 			: view.stage === "prep" ? "Đang chuẩn bị 60s (mic tắt) — bấm Bắt đầu nói bất cứ lúc nào."
 			: view.stage === "listening" ? (view.muted ? "Mic đang tạm dừng." : isPart2 ? "Đang ghi âm Part 2 — không bị cắt lời." : "Đang nghe câu trả lời của bạn…")
 			: view.stage === "transcribing" ? "Đang chuyển giọng nói sang chữ…"
 			: "Giám khảo AI đang chấm điểm thang 10 & phân tích…";
 		const statusLine = el("div", "", stageLabel);
+		statusLine.id = "sp-mob-status";
 		statusLine.style.fontSize = "13px";
 		statusLine.style.fontWeight = "500";
 		bodyCard.append(statusLine);

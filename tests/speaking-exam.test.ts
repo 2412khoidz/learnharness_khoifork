@@ -11,7 +11,13 @@ import {
 	normalizeSpeakingGradeReport,
 	parseSpeakingDeckFromText,
 } from "../src/core/speaking-exam.ts";
-import { buildSpeakingExamSteps } from "../components/speaking-exam-session.ts";
+import {
+	buildLiveSystemInstruction,
+	buildSpeakingExamSteps,
+	SpeakingExamSession,
+	type SpeakingAudioDriver,
+	type SpeakingExamView,
+} from "../components/speaking-exam-session.ts";
 import { isAllowedBackupRelativePath } from "../src/server/backup.ts";
 import {
 	deleteSpeakingDeck,
@@ -224,5 +230,323 @@ describe("Speaking decks server store, backup allowlist, and mobile voice dispat
 		assert.equal(res.status, 200);
 		const data = (await res.json()) as { decks?: Array<{ id: string; tests: unknown[] }> };
 		assert.ok(Array.isArray(data.decks) && data.decks.length >= 1);
+	});
+});
+
+describe("SpeakingExamSession persistent streaming Gemini 4 Live", () => {
+	it("builds a complete numbered Live system instruction with all steps and Part 2 bullets", () => {
+		const deck = buildEnglish2SpeakingDeck();
+		const test = deck.tests[0]!;
+		const config = {
+			deckId: deck.id,
+			deckTitle: deck.title,
+			test,
+			rubric: deck.rubric,
+			language: "en" as const,
+			engine: "gemini-live" as const,
+			speed: "slow" as const,
+			showSubtitles: false,
+		};
+		const steps = buildSpeakingExamSteps(config);
+		const prompt = buildLiveSystemInstruction(config, steps);
+		assert.match(prompt, /slightly slow/i);
+		assert.match(prompt, /STEP 1 \[Part 1\]/);
+		assert.match(prompt, /STEP 5 \[Part 2 — 60s prep BEFORE speaking\]/);
+		assert.match(prompt, /STEP 8 \[Part 3\]/);
+		assert.match(prompt, /CLOSING \[After STEP 8\]/);
+		for (const bullet of test.part2Bullets) {
+			assert.ok(prompt.includes(bullet), `missing bullet: ${bullet}`);
+		}
+		assert.match(prompt, /Stay completely silent while the candidate is speaking/i);
+	});
+
+	it("runs an entire 3-part exam over ONE persistent WebSocket with streaming audio, instant repeat, in-place retry, and zero blocking STT", async () => {
+		const sentPayloads: Array<Record<string, unknown>> = [];
+		const sockets: MockLiveSocket[] = [];
+		const playedChunks: string[] = [];
+		let emitMicAudio: ((data: string, rate: number) => void) | undefined;
+
+		class MockLiveSocket {
+			static readonly CONNECTING = 0;
+			static readonly OPEN = 1;
+			static readonly CLOSING = 2;
+			static readonly CLOSED = 3;
+			readyState = MockLiveSocket.CONNECTING;
+			bufferedAmount = 0;
+			binaryType = "arraybuffer";
+			onopen: (() => void) | null = null;
+			onmessage: ((ev: { data: string }) => void) | null = null;
+			onclose: ((ev: { code: number; reason: string }) => void) | null = null;
+			onerror: (() => void) | null = null;
+			constructor(public readonly url: string) {
+				sockets.push(this);
+				queueMicrotask(() => {
+					this.readyState = MockLiveSocket.OPEN;
+					this.onopen?.();
+				});
+			}
+			send(raw: string) {
+				const parsed = JSON.parse(raw) as Record<string, unknown>;
+				sentPayloads.push(parsed);
+				if (parsed.setup) {
+					queueMicrotask(() => this.emit({ setupComplete: {} }));
+				}
+			}
+			emit(evt: object) {
+				this.onmessage?.({ data: JSON.stringify(evt) });
+			}
+			close() {
+				this.readyState = MockLiveSocket.CLOSED;
+			}
+		}
+
+		const prevWebSocket = globalThis.WebSocket;
+		(globalThis as unknown as { WebSocket: unknown }).WebSocket = MockLiveSocket;
+
+		const requestedPaths: string[] = [];
+		let gradedPayload: { turns?: Array<{ part: number; answer: string }>; audioClips?: unknown[] } | undefined;
+
+		const transport = {
+			workletUrl: "/worklets/pcm-capture.js",
+			request: async (urlPath: string, init?: RequestInit) => {
+				requestedPaths.push(urlPath);
+				if (urlPath === "/api/chats") {
+					return Response.json({ id: "chat_live_test" });
+				}
+				if (urlPath === "/api/oral-exam/token") {
+					return Response.json({ token: "ephemeral_token_1" });
+				}
+				if (urlPath.endsWith("/oral-exam")) {
+					return Response.json({ ok: true });
+				}
+				if (urlPath === "/api/oral-exam/speaking-grade") {
+					gradedPayload = JSON.parse(String(init?.body ?? "{}")) as typeof gradedPayload;
+					return Response.json({
+						report: {
+							part1Score: 1.8,
+							part2Score: 4.3,
+							part3Score: 2.6,
+							total10: 8.7,
+							converted2: 1.7,
+							part2Checklist: [{ point: "who the person is", covered: "full", note: "Rõ ràng." }],
+							corrections: [],
+							pronunciationAndFluency: "Tốt.",
+							sampleAnswer: "Sample...",
+							summaryVi: "Làm rất tốt.",
+							usedAudio: true,
+						},
+						markdown: "## Report",
+						deck: null,
+					});
+				}
+				return Response.json({ error: `unexpected path ${urlPath}` }, { status: 404 });
+			},
+		};
+
+		const audioDriver: SpeakingAudioDriver = {
+			open: async (onAudio) => {
+				emitMicAudio = onAudio;
+			},
+			mute: () => {},
+			play: (encoded) => {
+				playedChunks.push(encoded);
+			},
+			playWave: async () => {},
+			stopPlayback: () => {},
+			remainingPlaybackMs: () => 0,
+			close: () => {},
+		};
+
+		const views: SpeakingExamView[] = [];
+		const waitStage = (predicate: (v: SpeakingExamView) => boolean) =>
+			new Promise<SpeakingExamView>((resolve, reject) => {
+				const existing = views.at(-1);
+				if (existing && predicate(existing)) return resolve(existing);
+				const started = Date.now();
+				const poll = setInterval(() => {
+					const latest = views.at(-1);
+					if (latest && predicate(latest)) {
+						clearInterval(poll);
+						resolve(latest);
+					} else if (Date.now() - started > 3_000) {
+						clearInterval(poll);
+						reject(new Error(`Timed out waiting for stage; last=${latest?.stage}/${latest?.stepIndex}`));
+					}
+				}, 5);
+			});
+
+		const dummyPcmB64 = Buffer.from(new Int16Array(320).buffer).toString("base64");
+		const waitPayloadCount = (pred: (p: Record<string, unknown>) => boolean, minCount: number) =>
+			new Promise<void>((resolve, reject) => {
+				const started = Date.now();
+				const poll = setInterval(() => {
+					if (sentPayloads.filter(pred).length >= minCount) {
+						clearInterval(poll);
+						resolve();
+					} else if (Date.now() - started > 3_000) {
+						clearInterval(poll);
+						reject(new Error("Timed out waiting for WS payload"));
+					}
+				}, 5);
+			});
+
+		const session = new SpeakingExamSession(
+			{
+				deckId: ENGLISH_2_DECK_ID,
+				deckTitle: "English 2",
+				test: {
+					id: "mini-test",
+					code: "TEST 01",
+					title: "MINI LIVE TEST",
+					part1Questions: ["Where are you from?"],
+					part2Prompt: "Talk about your hometown.",
+					part2Bullets: ["where it is"],
+					part3Questions: ["Do you like living there?"],
+					part2PrepSeconds: 60,
+					part2MinSpeakSeconds: 60,
+					part2MaxSpeakSeconds: 120,
+				},
+				rubric: DEFAULT_SPEAKING_RUBRIC,
+				language: "en",
+				engine: "gemini-live",
+				speed: "slow",
+				showSubtitles: false,
+			},
+			(view) => views.push(view),
+			transport,
+			() => audioDriver,
+		);
+
+		try {
+			const runPromise = session.start();
+
+			// Step 1 opening [CONTROL] sent on socket #1
+			await waitPayloadCount((p) => !!(p.realtimeInput as { text?: string } | undefined)?.text, 1);
+			assert.equal(sockets.length, 1);
+			const ws = sockets[0]!;
+
+			// Verify setup enforces manual turn control (never cuts off learner)
+			const setupMsg = sentPayloads[0]!.setup as {
+				model?: string;
+				realtimeInputConfig?: { automaticActivityDetection?: { disabled?: boolean } };
+				sessionResumption?: object;
+				contextWindowCompression?: object;
+			};
+			assert.equal(setupMsg.model, "models/gemini-4-live");
+			assert.equal(setupMsg.realtimeInputConfig?.automaticActivityDetection?.disabled, true);
+			assert.ok(setupMsg.sessionResumption);
+			assert.ok(setupMsg.contextWindowCompression);
+
+			// Verify STREAMING playback: chunk plays immediately BEFORE turnComplete!
+			ws.emit({
+				serverContent: {
+					modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: "STEP1_PCM_A" } }] },
+				},
+			});
+			assert.deepEqual(playedChunks, ["STEP1_PCM_A"]);
+			ws.emit({ serverContent: { turnComplete: true } });
+
+			await waitStage((v) => v.stage === "listening" && v.stepIndex === 0);
+
+			// Verify 0ms instant local repeatPrompt() without touching the WebSocket!
+			const sentBeforeRepeat = sentPayloads.length;
+			await session.repeatPrompt();
+			assert.equal(sentPayloads.length, sentBeforeRepeat);
+			assert.deepEqual(playedChunks, ["STEP1_PCM_A", "STEP1_PCM_A"]);
+
+			// Speak Part 1 answer, then click retryCurrentAnswer() in-place without reopening socket!
+			emitMicAudio?.(dummyPcmB64, 16000);
+			ws.emit({ serverContent: { inputTranscription: { text: "Uh wrong start" } } });
+			session.retryCurrentAnswer();
+			assert.equal(views.at(-1)?.liveCaption, "");
+			assert.equal(sockets.length, 1);
+
+			// Speak clean Part 1 answer and finish
+			emitMicAudio?.(dummyPcmB64, 16000);
+			ws.emit({ serverContent: { inputTranscription: { text: "I am from" } } });
+			session.finishAnswer();
+
+			// Native activityEnd sent immediately on the SAME socket!
+			await waitPayloadCount((p) => !!(p.realtimeInput as { activityEnd?: object } | undefined)?.activityEnd, 1);
+			assert.equal(views.some((v) => v.stage === "transcribing"), false);
+
+			// Trailing inputTranscription arrives right after activityEnd -> must still be appended to Turn 1!
+			ws.emit({
+				serverContent: {
+					inputTranscription: { text: " Hanoi." },
+					modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: "STEP2_PREP_PCM" } }] },
+					turnComplete: true,
+				},
+			});
+
+			// Now in Part 2 60s prep with SAME socket still open
+			await waitStage((v) => v.stage === "prep" && v.stepIndex === 1);
+			session.setNotes("Hanoi, old quarter");
+			session.skipPrep();
+
+			// [CONTROL] sent for Part 2 begin speaking
+			await waitPayloadCount((p) => !!(p.realtimeInput as { text?: string } | undefined)?.text, 2);
+			ws.emit({
+				serverContent: {
+					modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: "STEP2_BEGIN_PCM" } }] },
+					turnComplete: true,
+				},
+			});
+
+			await waitStage((v) => v.stage === "listening" && v.stepIndex === 1);
+			emitMicAudio?.(dummyPcmB64, 16000);
+			ws.emit({ serverContent: { inputTranscription: { text: "My hometown is Hanoi." } } });
+			session.finishAnswer();
+
+			// Part 2 activityEnd -> Gemini immediately asks Part 3 Q1!
+			await waitPayloadCount((p) => !!(p.realtimeInput as { activityEnd?: object } | undefined)?.activityEnd, 2);
+			ws.emit({
+				serverContent: {
+					modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: "STEP3_Q1_PCM" } }] },
+					turnComplete: true,
+				},
+			});
+
+			await waitStage((v) => v.stage === "listening" && v.stepIndex === 2);
+			emitMicAudio?.(dummyPcmB64, 16000);
+			ws.emit({ serverContent: { inputTranscription: { text: "Yes, I love the food." } } });
+			session.finishAnswer();
+
+			// Final Part 3 activityEnd -> Gemini speaks closing remark!
+			await waitPayloadCount((p) => !!(p.realtimeInput as { activityEnd?: object } | undefined)?.activityEnd, 3);
+			ws.emit({
+				serverContent: {
+					modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: "CLOSING_PCM" } }] },
+					turnComplete: true,
+				},
+			});
+
+			await runPromise;
+			assert.equal(views.at(-1)?.stage, "done");
+			assert.equal(views.at(-1)?.report?.total10, 8.7);
+
+			// Crucial invariants:
+			// 1) ONLY ONE WebSocket & ONE token for the entire 3-part exam!
+			assert.equal(sockets.length, 1);
+			assert.equal(requestedPaths.filter((p) => p === "/api/oral-exam/token").length, 1);
+			// 2) ZERO separate transcriber token or blocking STT calls!
+			assert.equal(requestedPaths.filter((p) => p === "/api/voice-lesson/token").length, 0);
+			assert.equal(requestedPaths.filter((p) => p.startsWith("/api/oral-exam/speaking-stt")).length, 0);
+			// 3) ZERO transcribing stage ever shown to user!
+			assert.equal(views.some((v) => v.stage === "transcribing"), false);
+			// 4) All 3 turns (including trailing inputTranscription!) + 3 audio clips delivered to grader!
+			assert.deepEqual(
+				gradedPayload?.turns?.map((t) => ({ part: t.part, answer: t.answer })),
+				[
+					{ part: 1, answer: "I am from Hanoi." },
+					{ part: 2, answer: "My hometown is Hanoi." },
+					{ part: 3, answer: "Yes, I love the food." },
+				],
+			);
+			assert.equal(gradedPayload?.audioClips?.length, 3);
+		} finally {
+			session.dispose();
+			(globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWebSocket;
+		}
 	});
 });

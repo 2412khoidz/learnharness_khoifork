@@ -505,9 +505,9 @@ export function SpeakingExamPanel({ onSwitchTab }: { onSwitchTab?: () => void })
 							<div className="rounded-xl border bg-background p-4 space-y-3">
 								<div className="flex flex-wrap items-center justify-between gap-2">
 									<span className="text-sm font-medium">
-										{view.stage === "connecting" && "Đang mở mic và khởi tạo phòng thi…"}
-										{view.stage === "examiner-speaking" && "Giám khảo đang nói…"}
-										{view.stage === "prep" && "Đang chuẩn bị 1 phút (mic đang tắt). Ghi vài từ khóa rồi bấm Sẵn sàng nói."}
+										{view.stage === "connecting" && "Đang mở mic và kết nối Gemini 4 Live…"}
+										{view.stage === "examiner-speaking" && (view.examinerThinking ? "Giám khảo đang phản hồi…" : "Giám khảo đang nói…")}
+										{view.stage === "prep" && "Đang chuẩn bị 1 phút (mic đang tắt). Ghi vài từ khóa rồi bấm Bắt đầu nói ngay."}
 										{view.stage === "listening" && (view.muted ? "Mic đang tạm tắt." : isPart2 ? "Đang ghi âm Part 2 — nói tự nhiên, không bị cắt lời." : "Đang nghe câu trả lời của bạn…")}
 										{view.stage === "transcribing" && "Đang xử lý bản chép lời nói…"}
 										{view.stage === "grading" && "Giám khảo AI đang chấm điểm thang 10 và phân tích bài nói…"}
