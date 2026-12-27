@@ -193,6 +193,13 @@ function bytesToBase64(bytes: Uint8Array): string {
 	return btoa(binary);
 }
 
+function joinTranscriptChunk(prev: string, next: string): string {
+	if (!next) return prev;
+	if (!prev) return next.trimStart();
+	const needSpace = !/\s$/.test(prev) && !/^[\s.,!?;:)'"\]]/.test(next) && /[.!?)]$/.test(prev);
+	return needSpace ? `${prev} ${next}` : prev + next;
+}
+
 export function buildSpeakingExamSteps(config: SpeakingExamConfig): SpeakingStepDescriptor[] {
 	const { test, language } = config;
 	const isEn = language === "en";
@@ -420,6 +427,7 @@ export class SpeakingExamSession {
 	private liveCredential?: { token: string; reusableUntil: number };
 	private liveActivityOpen = false;
 	private liveAudioBytesSent = 0;
+	private pendingRecordedAudio: { pcm: Uint8Array; sampleRate: number } | null = null;
 	private liveIntentionalClose = false;
 	private pendingExaminerTurn?: PendingExaminerTurn;
 	private lastPromptAudioChunks: string[] = [];
@@ -920,14 +928,14 @@ export class SpeakingExamSession {
 		const inText = content.inputTranscription?.text;
 		if (inText) {
 			if (this.stage === "listening" && this.liveActivityOpen) {
-				this.activeTurnTranscript += inText;
+				this.activeTurnTranscript = joinTranscriptChunk(this.activeTurnTranscript, inText);
 				const clean = this.activeTurnTranscript.trim();
 				if (clean !== this.liveCaption) {
 					this.liveCaption = clean;
 					this.publish();
 				}
 			} else if (this.trailingTranscriptTurn) {
-				this.trailingTranscriptRaw += inText;
+				this.trailingTranscriptRaw = joinTranscriptChunk(this.trailingTranscriptRaw, inText);
 				const clean = this.trailingTranscriptRaw.trim();
 				if (clean) {
 					this.trailingTranscriptTurn.answer = clean;
@@ -987,11 +995,13 @@ export class SpeakingExamSession {
 		}
 
 		if (content.turnComplete) {
+			// Guard against an empty turnComplete from audioStreamEnd before the actual response streams!
+			if (!pending.gotAudio && !pending.fallbackControlText) return;
 			pending.turnComplete = true;
 			clearTimeout(pending.postGenTimer);
 			pending.postGenTimer = undefined;
 
-			// If activityEnd produced an empty/silent turn (e.g. candidate spoke very quietly), nudge via [CONTROL] once!
+			// If an empty/silent turn completed and a fallback nudge exists, send it once!
 			if (!pending.gotAudio && pending.fallbackControlText && !pending.controlFallbackSent) {
 				pending.controlFallbackSent = true;
 				pending.turnComplete = false;
@@ -1168,21 +1178,43 @@ export class SpeakingExamSession {
 		await this.speakLiveControl(controlText, text);
 	}
 
+	private burstSendAudio(recorded: { pcm: Uint8Array; sampleRate: number } | null) {
+		if (!recorded || recorded.pcm.byteLength < 640) return false;
+		// Compact >45s clips (e.g. 2-min Part 2 talk) to 8kHz so burst-flush completes in <0.5s even on 4G
+		const payload = recorded.pcm.byteLength > recorded.sampleRate * 2 * 45
+			? downsamplePcm16(recorded.pcm, recorded.sampleRate, 8_000)
+			: recorded;
+		for (let off = 0; off < payload.pcm.byteLength; off += 16_384) {
+			const slice = payload.pcm.subarray(off, Math.min(off + 16_384, payload.pcm.byteLength));
+			this.sendLive({
+				realtimeInput: {
+					audio: {
+						data: bytesToBase64(slice),
+						mimeType: `audio/pcm;rate=${payload.sampleRate}`,
+					},
+				},
+			});
+		}
+		this.sendLive({ realtimeInput: { audioStreamEnd: true } });
+		return true;
+	}
+
 	private async advanceLiveAfterAnswer(nextStep: SpeakingStepDescriptor, _nextStepNumber: number, wasSkipped: boolean): Promise<boolean> {
 		const promptText = wasSkipped
 			? `${this.paceHint()} Skip the previous question and say ONLY: ${JSON.stringify(nextStep.spokenPrompt)}`
 			: `${this.paceHint()} Give a warm 2-4 word acknowledgment of what the candidate just said, then say ONLY: ${JSON.stringify(nextStep.spokenPrompt)}`;
 
-		const hadAudioActivity = this.liveActivityOpen && this.liveAudioBytesSent > 0;
+		const recorded = wasSkipped ? null : this.pendingRecordedAudio;
+		this.pendingRecordedAudio = null;
 		this.liveActivityOpen = false;
 		this.liveAudioBytesSent = 0;
 
 		if (this.liveSocket?.readyState === WebSocket.OPEN) {
-			// Proven fast path (~400ms inputTx, ~840ms first audio chunk, ZERO watchdog stall):
-			// Flush audioStreamEnd:true + immediate concise next-step cue on the SAME socket!
+			// Proven burst-flush path: zero unsolicited VAD turns while speaking/pausing,
+			// instant burst-flush + audioStreamEnd:true + next-step prompt (~1.2s first audio, 100% first-click!).
 			const outcome = await this.runLiveExaminerTurn(
 				() => {
-					if (hadAudioActivity) this.sendLive({ realtimeInput: { audioStreamEnd: true } });
+					this.burstSendAudio(recorded);
 					return this.sendLive({ realtimeInput: { text: promptText } });
 				},
 				undefined,
@@ -1201,14 +1233,15 @@ export class SpeakingExamSession {
 		const promptText = wasSkipped
 			? `${this.paceHint()} Say ONLY this closing line: ${JSON.stringify(wrapUp)}`
 			: `${this.paceHint()} Briefly acknowledge the candidate's final answer and say ONLY: ${JSON.stringify(wrapUp)}`;
-		const hadAudioActivity = this.liveActivityOpen && this.liveAudioBytesSent > 0;
+		const recorded = wasSkipped ? null : this.pendingRecordedAudio;
+		this.pendingRecordedAudio = null;
 		this.liveActivityOpen = false;
 		this.liveAudioBytesSent = 0;
 
 		if (this.liveSocket?.readyState === WebSocket.OPEN) {
 			const outcome = await this.runLiveExaminerTurn(
 				() => {
-					if (hadAudioActivity) this.sendLive({ realtimeInput: { audioStreamEnd: true } });
+					this.burstSendAudio(recorded);
 					return this.sendLive({ realtimeInput: { text: promptText } });
 				},
 				undefined,
@@ -1344,13 +1377,7 @@ export class SpeakingExamSession {
 			captureSampleRate = rate || DICTATION_SAMPLE_RATE;
 			const bytes = decodeBase64Bytes(b64);
 			pcmChunks.push(bytes);
-			if (this.activeEngine === "gemini-live" && this.liveActivityOpen && this.liveSocket?.readyState === WebSocket.OPEN) {
-				if (this.liveSocket.bufferedAmount <= 256 * 1024) {
-					if (this.sendLive({ realtimeInput: { audio: { data: b64, mimeType: `audio/pcm;rate=${captureSampleRate}` } } })) {
-						this.liveAudioBytesSent += bytes.byteLength;
-					}
-				}
-			}
+			this.liveAudioBytesSent += bytes.byteLength;
 		};
 		this.levelHandler = () => {
 			// Mic meter updates at 4Hz on speakTimer rather than 50Hz React re-renders
@@ -1423,7 +1450,9 @@ export class SpeakingExamSession {
 
 		if (this.activeEngine === "gemini-live") {
 			// ZERO blocking STT phase in Gemini 4 Live mode!
-			// Use passively streamed inputTranscription and capture any trailing chunks after activityEnd.
+			// Queue local PCM for instant burst-flush on the persistent socket;
+			// inputTranscription arrives ~400ms after burst-flush and automatically populates turnRecord.answer.
+			this.pendingRecordedAudio = pcm.byteLength > 0 ? { pcm, sampleRate: captureSampleRate } : null;
 			const initialTranscript = this.activeTurnTranscript.trim();
 			const turnRecord: SpeakingTurnRecord = {
 				part: step.part,

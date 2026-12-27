@@ -63,6 +63,7 @@ export interface SpeakingCoachView {
 	passedIds: string[];
 	attemptsByItem: Record<string, number>;
 	liveStage: SpeakingCoachLiveStage;
+	liveEnglishOnly: boolean;
 	liveCaption: string;
 	liveTurns: SpeakingCoachLiveTurn[];
 	liveError?: string;
@@ -154,6 +155,16 @@ function bytesToBase64(bytes: Uint8Array): string {
 	return btoa(binary);
 }
 
+function joinTranscriptChunk(prev: string, next: string): string {
+	if (!next) return prev;
+	if (!prev) return next.trimStart();
+	const needSpace =
+		!/\s$/.test(prev) &&
+		!/^[\s.,!?;:)'"\]]/.test(next) &&
+		/[.!?)]$/.test(prev);
+	return needSpace ? `${prev} ${next}` : prev + next;
+}
+
 export function speakBrowserSample(
 	text: string,
 	language: SpeakingLanguage,
@@ -236,12 +247,15 @@ export class SpeakingCoachSession {
 
 	// Persistent Bilingual Gemini 4 Live Tutor state
 	private liveStage: SpeakingCoachLiveStage = "idle";
+	private liveEnglishOnly = false;
 	private liveCaption = "";
 	private liveTurns: SpeakingCoachLiveTurn[] = [];
 	private liveError?: string;
 	private liveSocket?: WebSocket;
 	private liveReady = false;
-	private liveAudioSent = false;
+	private livePcmChunks: Uint8Array[] = [];
+	private liveCaptureRate = DICTATION_SAMPLE_RATE;
+	private liveGotTutorOutput = false;
 	private liveActiveTutorIndex?: number;
 	private liveCurrentLearnerRaw = "";
 	private liveTrailingLearnerIndex?: number;
@@ -338,6 +352,12 @@ export class SpeakingCoachSession {
 
 	toggleHint() {
 		this.showHint = !this.showHint;
+		this.publish();
+	}
+
+	setLiveEnglishOnly(englishOnly: boolean) {
+		if (this.liveEnglishOnly === englishOnly) return;
+		this.liveEnglishOnly = englishOnly;
 		this.publish();
 	}
 
@@ -611,14 +631,16 @@ export class SpeakingCoachSession {
 				: new OralExamAudio(DICTATION_SAMPLE_RATE, this.transport.workletUrl);
 
 			// Parallel mic open + Gemini 4 Live handshake!
+			// Buffer learner PCM locally while speaking and burst-flush on finishLiveTurn()
+			// so server VAD (~700ms) NEVER fires unsolicited turns or drops clicks!
+			this.livePcmChunks = [];
+			this.liveCaptureRate = DICTATION_SAMPLE_RATE;
 			const openAudioPromise = this.audio
 				.open(
 					(b64, rate) => {
 						if (this.liveStage !== "listening" || this.muted) return;
-						if (this.liveSocket?.readyState === WebSocket.OPEN && this.liveSocket.bufferedAmount <= 256 * 1024) {
-							this.sendLive({ realtimeInput: { audio: { data: b64, mimeType: `audio/pcm;rate=${rate || DICTATION_SAMPLE_RATE}` } } });
-							this.liveAudioSent = true;
-						}
+						this.liveCaptureRate = rate || DICTATION_SAMPLE_RATE;
+						this.livePcmChunks.push(decodeBase64Bytes(b64));
 					},
 					(rms) => {
 						this.micLevel = Math.min(1, rms * 10);
@@ -634,15 +656,16 @@ export class SpeakingCoachSession {
 				if (this.liveStage === "listening") this.publish();
 			}, 250);
 
-			// Trigger opening bilingual welcome & first drill prompt immediately!
+			// Trigger opening welcome & first drill prompt immediately!
 			const openingPrompt = buildSpeakingLiveCoachTurnPrompt(
 				this.config.test,
 				this.config.language,
 				this.config.speed,
 				this.items[this.itemIndex],
 				true,
+				this.liveEnglishOnly,
 			);
-			this.triggerLiveTutorReply(openingPrompt, false);
+			this.triggerLiveTutorReply(openingPrompt, null);
 		} catch (err) {
 			this.stopLiveTutor(err instanceof Error ? err.message : "Không kết nối được Gia sư Gemini 4 Live.");
 		}
@@ -650,16 +673,24 @@ export class SpeakingCoachSession {
 
 	finishLiveTurn() {
 		if (this.liveStage !== "listening") return;
+		const pcm = concatUint8(this.livePcmChunks);
+		this.livePcmChunks = [];
+		if (pcm.byteLength < 800) {
+			this.notice = "Chưa thu được giọng nói — hãy nói vào mic rồi bấm Nói xong.";
+			this.publish();
+			return;
+		}
 		this.audio?.mute(true);
 		this.micLevel = 0;
+		this.notice = undefined;
 
-		const spoken = this.liveCurrentLearnerRaw.trim();
 		const turnIdx = this.liveTurns.length;
 		this.liveTurns.push({
 			role: "learner",
-			text: spoken || "(Đã gửi giọng nói trực tiếp cho Gia sư Live)",
+			text: "(Đang nhận diện lời bạn nói…)",
 		});
 		this.liveTrailingLearnerIndex = turnIdx;
+		this.liveCurrentLearnerRaw = "";
 		this.liveCaption = "";
 
 		const coachPrompt = buildSpeakingLiveCoachTurnPrompt(
@@ -668,8 +699,9 @@ export class SpeakingCoachSession {
 			this.config.speed,
 			this.items[this.itemIndex],
 			false,
+			this.liveEnglishOnly,
 		);
-		this.triggerLiveTutorReply(coachPrompt, this.liveAudioSent);
+		this.triggerLiveTutorReply(coachPrompt, { pcm, sampleRate: this.liveCaptureRate });
 	}
 
 	advanceLiveTutorToNextItem() {
@@ -679,14 +711,16 @@ export class SpeakingCoachSession {
 		}
 		if (this.liveSocket?.readyState === WebSocket.OPEN && this.liveReady && this.liveStage === "listening") {
 			this.audio?.mute(true);
+			this.livePcmChunks = [];
 			const nextPrompt = buildSpeakingLiveCoachTurnPrompt(
 				this.config.test,
 				this.config.language,
 				this.config.speed,
 				this.items[this.itemIndex],
 				true,
+				this.liveEnglishOnly,
 			);
-			this.triggerLiveTutorReply(nextPrompt, false);
+			this.triggerLiveTutorReply(nextPrompt, null);
 		} else {
 			this.publish();
 		}
@@ -699,7 +733,8 @@ export class SpeakingCoachSession {
 		this.liveTurnTimeout = undefined;
 		this.liveIntentionalClose = true;
 		this.liveReady = false;
-		this.liveAudioSent = false;
+		this.livePcmChunks = [];
+		this.liveGotTutorOutput = false;
 		this.liveActiveTutorIndex = undefined;
 		this.liveTrailingLearnerIndex = undefined;
 		const socket = this.liveSocket;
@@ -839,15 +874,32 @@ export class SpeakingCoachSession {
 		});
 	}
 
-	private triggerLiveTutorReply(text: string, flushAudio: boolean) {
+	private triggerLiveTutorReply(text: string, recorded: { pcm: Uint8Array; sampleRate: number } | null) {
 		clearTimeout(this.livePlaybackTimer);
 		clearTimeout(this.liveTurnTimeout);
 		this.liveStage = "tutor-thinking";
 		this.liveActiveTutorIndex = undefined;
-		this.liveAudioSent = false;
+		this.liveGotTutorOutput = false;
 		this.publish();
 
-		if (flushAudio) this.sendLive({ realtimeInput: { audioStreamEnd: true } });
+		if (recorded && recorded.pcm.byteLength > 0) {
+			// Compact long clips (>45s) to 8kHz so burst-flush stays <0.5s even on 4G
+			const payload = recorded.pcm.byteLength > recorded.sampleRate * 2 * 45
+				? downsamplePcm16(recorded.pcm, recorded.sampleRate, 8_000)
+				: recorded;
+			for (let off = 0; off < payload.pcm.byteLength; off += 16_384) {
+				const slice = payload.pcm.subarray(off, Math.min(off + 16_384, payload.pcm.byteLength));
+				this.sendLive({
+					realtimeInput: {
+						audio: {
+							data: bytesToBase64(slice),
+							mimeType: `audio/pcm;rate=${payload.sampleRate}`,
+						},
+					},
+				});
+			}
+			this.sendLive({ realtimeInput: { audioStreamEnd: true } });
+		}
 		this.sendLive({ realtimeInput: { text } });
 
 		this.liveTurnTimeout = setTimeout(() => {
@@ -870,17 +922,14 @@ export class SpeakingCoachSession {
 		if (!content) return;
 
 		if (content.inputTranscription?.text) {
-			if (this.liveStage === "listening") {
-				this.liveCurrentLearnerRaw += content.inputTranscription.text;
-				this.liveCaption = this.liveCurrentLearnerRaw.trim();
+			this.liveCurrentLearnerRaw = joinTranscriptChunk(this.liveCurrentLearnerRaw, content.inputTranscription.text);
+			const clean = this.liveCurrentLearnerRaw.trim();
+			if (this.liveTrailingLearnerIndex !== undefined && clean && this.liveTurns[this.liveTrailingLearnerIndex]) {
+				this.liveTurns[this.liveTrailingLearnerIndex]!.text = clean;
 				this.publish();
-			} else if (this.liveTrailingLearnerIndex !== undefined) {
-				this.liveCurrentLearnerRaw += content.inputTranscription.text;
-				const clean = this.liveCurrentLearnerRaw.trim();
-				if (clean && this.liveTurns[this.liveTrailingLearnerIndex]) {
-					this.liveTurns[this.liveTrailingLearnerIndex]!.text = clean;
-					this.publish();
-				}
+			} else if (this.liveStage === "listening" && clean) {
+				this.liveCaption = clean;
+				this.publish();
 			}
 		}
 
@@ -888,17 +937,22 @@ export class SpeakingCoachSession {
 		if (this.liveStage !== "tutor-thinking" && this.liveStage !== "tutor-speaking") return;
 
 		if (content.outputTranscription?.text) {
+			this.liveGotTutorOutput = true;
 			if (this.liveActiveTutorIndex === undefined) {
 				this.liveActiveTutorIndex = this.liveTurns.length;
 				this.liveTurns.push({ role: "tutor", text: content.outputTranscription.text.trimStart() });
 			} else {
-				this.liveTurns[this.liveActiveTutorIndex]!.text += content.outputTranscription.text;
+				this.liveTurns[this.liveActiveTutorIndex]!.text = joinTranscriptChunk(
+					this.liveTurns[this.liveActiveTutorIndex]!.text,
+					content.outputTranscription.text,
+				);
 			}
 			this.publish();
 		}
 
 		for (const part of content.modelTurn?.parts ?? []) {
 			if (part.inlineData?.mimeType?.startsWith("audio/pcm") && part.inlineData.data) {
+				this.liveGotTutorOutput = true;
 				this.audio?.play(part.inlineData.data);
 				clearTimeout(this.liveTurnTimeout);
 				this.liveTurnTimeout = setTimeout(() => {
@@ -916,6 +970,8 @@ export class SpeakingCoachSession {
 		}
 
 		if (content.turnComplete) {
+			// Guard against an empty turnComplete (e.g. from audioStreamEnd flush) before the actual reply streams!
+			if (!this.liveGotTutorOutput) return;
 			clearTimeout(this.liveTurnTimeout);
 			this.liveTurnTimeout = undefined;
 			const remaining = this.audio?.remainingPlaybackMs() ?? 0;
@@ -928,9 +984,10 @@ export class SpeakingCoachSession {
 	private enterLiveListening() {
 		if (this.disposed || this.liveIntentionalClose || !this.liveReady) return;
 		this.liveStage = "listening";
+		this.livePcmChunks = [];
 		this.liveCurrentLearnerRaw = "";
 		this.liveCaption = "";
-		this.liveAudioSent = false;
+		this.liveGotTutorOutput = false;
 		this.liveTrailingLearnerIndex = undefined;
 		this.muted = false;
 		this.audio?.mute(false);
@@ -960,6 +1017,7 @@ export class SpeakingCoachSession {
 			passedIds: Array.from(this.passedIds),
 			attemptsByItem: { ...this.attemptsByItem },
 			liveStage: this.liveStage,
+			liveEnglishOnly: this.liveEnglishOnly,
 			liveCaption: this.liveCaption,
 			liveTurns: [...this.liveTurns],
 			liveError: this.liveError,

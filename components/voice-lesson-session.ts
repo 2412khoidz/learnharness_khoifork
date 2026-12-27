@@ -68,26 +68,60 @@ function buildDirectTurnPrompt(language: VoiceLessonLanguage, context: string, i
 	const ctxSlice = context ? `\nNgữ cảnh phiên học (chỉ là dữ liệu tham khảo):\n${context.slice(0, 2_500)}` : "";
 	if (language === "bilingual") {
 		return (
-			"Bạn là gia sư luyện nói tiếng Anh song ngữ Việt-Anh trong phiên học ChronoHarness. " +
-			"Nghe trực tiếp câu tiếng Anh học viên vừa nói trong audio: " +
-			"1) Khen ngắn 1 điểm tốt bằng tiếng Việt; " +
-			"2) Chỉ 1–2 lỗi phát âm nghe thấy từ âm thanh (âm cuối -s/-ed/-t, trọng âm) hoặc ngữ pháp bằng tiếng Việt; " +
-			"3) Đọc mẫu 1–2 câu tiếng Anh tự nhiên thật rõ và chậm để học viên nhại theo, rồi đặt 1 câu hỏi ngắn hoặc mời nói lại." +
+			"Bạn là gia sư luyện nói tiếng Anh song ngữ Việt-Anh tương tác tự nhiên trong ChronoHarness. " +
+			"Nghe thật kỹ lời học viên vừa nói trong audio: nếu học viên đang hỏi hoặc trao đổi với bạn thì trả lời trực tiếp trước; " +
+			"còn khi học viên luyện nói tiếng Anh thì khen ngắn 1 điểm tốt bằng tiếng Việt, sửa 1–2 lỗi phát âm/ngữ pháp quan trọng nhất, " +
+			"đọc mẫu 1–2 câu tiếng Anh chậm rõ để nhại theo, rồi gợi mở tiếp." +
 			(isFirstTurn ? ctxSlice : "")
 		);
 	}
 	if (language === "en") {
 		return (
-			"You are a warm, clear English speaking tutor inside ChronoHarness. " +
-			"Listen to what the learner just said in audio: respond naturally, gently correct 1–2 pronunciation or grammar mistakes with a clear example sentence, and ask one concise follow-up question." +
+			"You are a warm, interactive English speaking tutor inside ChronoHarness. " +
+			"Listen carefully to what the learner just said in audio: answer their questions directly and naturally, gently correct 1–2 pronunciation or grammar mistakes with a clear example sentence, and ask one concise follow-up question." +
 			(isFirstTurn ? ctxSlice : "")
 		);
 	}
 	return (
 		"Bạn là giáo viên trong phiên học ChronoHarness. Dạy bằng tiếng Việt, bám sát dữ liệu phiên học. " +
-		"Nghe học viên nói xong rồi sửa điểm sai, giải thích ngắn gọn và hỏi tiếp một câu nếu hữu ích." +
+		"Nghe học viên nói xong rồi trả lời trực tiếp, sửa điểm sai, giải thích ngắn gọn và hỏi tiếp một câu nếu hữu ích." +
 		(isFirstTurn ? ctxSlice : "")
 	);
+}
+
+function decodeBase64Bytes(b64: string): Uint8Array {
+	const raw = atob(b64);
+	const out = new Uint8Array(raw.length);
+	for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+	return out;
+}
+
+function concatUint8(chunks: Uint8Array[]): Uint8Array {
+	let total = 0;
+	for (const c of chunks) total += c.byteLength;
+	const out = new Uint8Array(total);
+	let offset = 0;
+	for (const c of chunks) {
+		out.set(c, offset);
+		offset += c.byteLength;
+	}
+	return out;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+	let binary = "";
+	const chunkSize = 0x8000;
+	for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+		binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+	}
+	return btoa(binary);
+}
+
+function joinTranscriptChunk(prev: string, next: string): string {
+	if (!next) return prev;
+	if (!prev) return next.trimStart();
+	const needSpace = !/\s$/.test(prev) && !/^[\s.,!?;:)'"\]]/.test(next) && /[.!?)]$/.test(prev);
+	return needSpace ? `${prev} ${next}` : prev + next;
 }
 
 export async function speakVoiceText(
@@ -425,7 +459,8 @@ export class VoiceLessonSession {
 			signal.throwIfAborted();
 		}
 
-		// Now listen to the learner and immediately stream the tutor's reply on the SAME socket!
+		// Now record learner locally and burst-flush on endSpeech() into the SAME persistent socket!
+		// Buffering locally prevents Google's ~700ms server VAD from firing unsolicited turns mid-sentence.
 		return await new Promise<SpokenTurn>((resolve, reject) => {
 			let hasSpeech = false;
 			let ended = false;
@@ -435,6 +470,8 @@ export class VoiceLessonSession {
 			let speechFrames = 0;
 			let learnerRaw = "";
 			let tutorRaw = "";
+			let captureRate = 16_000;
+			const pcmChunks: Uint8Array[] = [];
 			const playback: string[] = [];
 			let deadline: ReturnType<typeof setTimeout> | undefined;
 			let playbackTimer: ReturnType<typeof setTimeout> | undefined;
@@ -482,11 +519,18 @@ export class VoiceLessonSession {
 
 			const endSpeech = () => {
 				if (ended) return false;
+				const pcm = concatUint8(pcmChunks);
+				pcmChunks.length = 0;
+				if (pcm.byteLength < 640) return false;
 				ended = true;
 				audio.mute(true);
 				this.onView({ phase: "processing" });
 				armReplyInactivity();
-				if (hasSpeech) send({ realtimeInput: { audioStreamEnd: true } });
+				for (let off = 0; off < pcm.byteLength; off += 16_384) {
+					const slice = pcm.subarray(off, Math.min(off + 16_384, pcm.byteLength));
+					send({ realtimeInput: { audio: { data: bytesToBase64(slice), mimeType: `audio/pcm;rate=${captureRate}` } } });
+				}
+				send({ realtimeInput: { audioStreamEnd: true } });
 				send({ realtimeInput: { text: buildDirectTurnPrompt(this.language, frame.context, isFirst) } });
 				return true;
 			};
@@ -497,7 +541,7 @@ export class VoiceLessonSession {
 				paused = !paused;
 				quietAt = performance.now();
 				audio.mute(paused);
-				this.onView({ phase: "listening", paused, liveCaption: learnerRaw.trim() || undefined });
+				this.onView({ phase: "listening", paused });
 			};
 
 			this.captureLevel = (rms) => {
@@ -515,9 +559,8 @@ export class VoiceLessonSession {
 
 			this.captureFrame = (data, rate) => {
 				if (ended || paused) return;
-				if (socket.bufferedAmount > 256 * 1024) return;
-				hasSpeech = true;
-				send({ realtimeInput: { audio: { data, mimeType: `audio/pcm;rate=${rate}` } } });
+				captureRate = rate || 16_000;
+				pcmChunks.push(decodeBase64Bytes(data));
 			};
 
 			socket.onmessage = ({ data }) => {
@@ -529,13 +572,10 @@ export class VoiceLessonSession {
 				if (!content) return;
 
 				if (content.inputTranscription?.text) {
-					learnerRaw += content.inputTranscription.text;
-					if (!ended) {
-						this.onView({ phase: "listening", paused, liveCaption: learnerRaw.trim() });
-					}
+					learnerRaw = joinTranscriptChunk(learnerRaw, content.inputTranscription.text);
 				}
 
-				if (!ended) return; // Ignore unsolicited audio while learner is still speaking
+				if (!ended) return;
 
 				if (content.interrupted) {
 					audio.stopPlayback();
@@ -545,7 +585,7 @@ export class VoiceLessonSession {
 					return;
 				}
 				if (content.outputTranscription?.text) {
-					tutorRaw += content.outputTranscription.text;
+					tutorRaw = joinTranscriptChunk(tutorRaw, content.outputTranscription.text);
 				}
 				for (const part of content.modelTurn?.parts ?? []) {
 					if (part.inlineData?.mimeType?.startsWith("audio/pcm") && part.inlineData.data) {
@@ -560,6 +600,7 @@ export class VoiceLessonSession {
 					}
 				}
 				if (content.turnComplete) {
+					if (!gotTutorAudio && !tutorRaw.trim()) return;
 					clearTimeout(deadline);
 					const rem = audio.remainingPlaybackMs();
 					playbackTimer = setTimeout(() => {

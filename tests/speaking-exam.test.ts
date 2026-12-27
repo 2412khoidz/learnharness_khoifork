@@ -473,19 +473,24 @@ describe("SpeakingExamSession persistent streaming Gemini 4 Live", () => {
 			assert.equal(views.at(-1)?.liveCaption, "");
 			assert.equal(sockets.length, 1);
 
-			// Speak clean Part 1 answer and finish
+			// Speak clean Part 1 answer (verify ZERO audio frames sent before finishAnswer -> no premature 700ms VAD!)
+			const audioSentBeforeFinish = sentPayloads.filter((p) => !!(p.realtimeInput as { audio?: object } | undefined)?.audio).length;
 			emitMicAudio?.(dummyPcmB64, 16000);
-			ws.emit({ serverContent: { inputTranscription: { text: "I am from" } } });
+			assert.equal(
+				sentPayloads.filter((p) => !!(p.realtimeInput as { audio?: object } | undefined)?.audio).length,
+				audioSentBeforeFinish,
+			);
 			session.finishAnswer();
 
-			// Proven fast path: audioStreamEnd:true + immediate concise next-step cue sent on SAME socket!
+			// Proven burst-flush path: audio + audioStreamEnd:true + immediate concise next-step cue sent on SAME socket!
 			await waitPayloadCount((p) => !!(p.realtimeInput as { audioStreamEnd?: boolean } | undefined)?.audioStreamEnd, 1);
+			assert.ok(sentPayloads.some((p) => !!(p.realtimeInput as { audio?: object } | undefined)?.audio));
 			assert.equal(views.some((v) => v.stage === "transcribing"), false);
 
-			// Trailing inputTranscription arrives right after audioStreamEnd -> must still be appended to Turn 1!
+			// inputTranscription arrives right after burst-flush -> populates Turn 1 automatically!
 			ws.emit({
 				serverContent: {
-					inputTranscription: { text: " Hanoi." },
+					inputTranscription: { text: "I am from Hanoi." },
 					modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: "STEP2_PREP_PCM" } }] },
 					turnComplete: true,
 				},

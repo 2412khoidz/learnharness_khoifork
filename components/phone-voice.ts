@@ -770,6 +770,7 @@ function mountPhoneVoice() {
 			view.passedIds.length,
 			view.savedFlashcards.length,
 			view.liveStage,
+			view.liveEnglishOnly ? "en1" : "en0",
 			view.liveTurns.length,
 			view.liveTurns.at(-1)?.text.length ?? 0,
 			view.liveError ?? "",
@@ -1116,12 +1117,23 @@ function mountPhoneVoice() {
 			return;
 		}
 
-		// TAB 3: BILINGUAL LIVE TUTOR
+		// TAB 3: BILINGUAL / ENGLISH LIVE TUTOR
 		if (view.tab === "live") {
 			const lCard = el("div", "sp-card");
-			const intro = el("div", "muted", "Nói tiếng Anh → Gia sư Gemini 4 Live nghe thẳng âm thanh, sửa phát âm bằng tiếng Việt và đọc mẫu chậm ngay (~1s).");
+			const intro = el("div", "muted", "Nói tiếng Anh hoặc hỏi lại gia sư → bấm Nói xong để gửi trọn câu (không cắt ngang, phản hồi ~1.5s).");
 			intro.style.fontSize = "12.5px";
 			lCard.append(intro);
+			if (view.config.language === "en") {
+				const langSw = el("div", "sp-mode-switch");
+				const biBtn = el("button", "sp-mode-btn" + (!view.liveEnglishOnly ? " active" : ""), "Song ngữ Việt–Anh");
+				biBtn.type = "button";
+				biBtn.addEventListener("click", () => session.setLiveEnglishOnly(false));
+				const enBtn = el("button", "sp-mode-btn" + (view.liveEnglishOnly ? " active" : ""), "100% English");
+				enBtn.type = "button";
+				enBtn.addEventListener("click", () => session.setLiveEnglishOnly(true));
+				langSw.append(biBtn, enBtn);
+				lCard.append(langSw);
+			}
 			if (currentItem) {
 				const box = el("div", "sp-box");
 				box.append(el("div", "muted", currentItem.label), el("div", "", currentItem.prompt));

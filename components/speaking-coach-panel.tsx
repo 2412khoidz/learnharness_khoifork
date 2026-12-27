@@ -599,16 +599,36 @@ export function SpeakingCoachPanel({
 							<div className="rounded-xl border bg-card p-4 space-y-3">
 								<div className="flex flex-wrap items-center justify-between gap-2">
 									<div>
-										<h2 className="text-sm font-semibold">Gia sư Gemini 4 Live song ngữ (Nghe & sửa trực tiếp)</h2>
+										<h2 className="text-sm font-semibold">Gia sư Gemini 4 Live (Nghe & sửa trực tiếp)</h2>
 										<p className="text-xs text-muted-foreground">
-											Bạn nói tiếng Anh → Gia sư nghe thẳng âm thanh, góp ý ngắn bằng tiếng Việt rồi đọc mẫu chậm tiếng Anh để bạn nhại theo ngay (~1 giây phản hồi).
+											Nói tự nhiên hoặc hỏi lại gia sư bất cứ lúc nào → bấm Nói xong để gửi trọn câu (không bao giờ bị cắt ngang hay nuốt lượt).
 										</p>
 									</div>
-									{currentItem && (
-										<span className="rounded-md border bg-background px-2 py-0.5 text-xs font-medium">
-											Đang luyện: {currentItem.label}
-										</span>
-									)}
+									<div className="flex items-center gap-1.5">
+										{view.config.language === "en" && (
+											<div className="flex items-center rounded-md border bg-background p-0.5 text-xs">
+												<button
+													type="button"
+													onClick={() => sessionRef.current?.setLiveEnglishOnly(false)}
+													className={`rounded px-2 py-0.5 font-medium ${!view.liveEnglishOnly ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
+												>
+													Song ngữ
+												</button>
+												<button
+													type="button"
+													onClick={() => sessionRef.current?.setLiveEnglishOnly(true)}
+													className={`rounded px-2 py-0.5 font-medium ${view.liveEnglishOnly ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
+												>
+													100% English
+												</button>
+											</div>
+										)}
+										{currentItem && (
+											<span className="rounded-md border bg-background px-2 py-0.5 text-xs font-medium">
+												{currentItem.label}
+											</span>
+										)}
+									</div>
 								</div>
 
 								{currentItem && (

@@ -987,19 +987,33 @@ export function buildSpeakingLiveCoachTurnPrompt(
 	speed: SpeakingSpeed,
 	activeItem?: SpeakingCoachDrillItem,
 	isOpening = false,
+	englishOnly = false,
 ): string {
 	const pace = speed === "slow" ? "nói tiếng Anh chậm rãi, tách rõ âm cuối cho người học A2" : "nói tiếng Anh rõ ràng, tự nhiên";
+	const paceEn = speed === "slow" ? "speak clearly and slightly slowly for an A2 learner" : "speak clearly and naturally";
 	const focus = activeItem
-		? `Nội dung đang luyện: [${activeItem.label}] ${activeItem.prompt}${activeItem.bullet ? ` (Ý chính: ${activeItem.bullet})` : ""}.`
+		? `Mục đang luyện: [${activeItem.label}] ${activeItem.prompt}${activeItem.bullet ? ` (Ý chính: ${activeItem.bullet})` : ""}.`
 		: `Chủ đề: ${test.code} — ${test.title}. Part 2: ${test.part2Prompt} (${test.part2Bullets.join("; ")}).`;
 	if (language === "vi") {
 		if (isOpening) {
 			return `Bạn là gia sư luyện nói thân thiện. ${focus} Hãy chào ngắn gọn 1 câu, gợi ý 1 khung câu ngắn rồi mời học viên tập nói ngay.`;
 		}
-		return `Bạn là gia sư luyện nói. Nghe phần học viên vừa nói trong audio (${focus}): khen ngắn 1 điểm đúng, sửa tối đa 2 điểm chưa rõ/chưa mạch lạc, đọc mẫu 1–2 câu chuẩn, rồi mời học viên nói lại hoặc sang ý tiếp theo. Trả lời thật ngắn gọn trong 15–20 giây.`;
+		return `Bạn là gia sư luyện nói tương tác thực sự. Nghe kỹ phần học viên vừa nói trong audio (${focus}): nếu học viên đang hỏi lại, thắc mắc hoặc yêu cầu thay đổi cách trò chuyện thì LÀM THEO VÀ TRẢ LỜI TRỰC TIẾP trước một cách tự nhiên; nếu học viên đang trả lời bài nói thì khen ngắn 1 điểm tốt, sửa tối đa 2 điểm chưa rõ và đọc mẫu 1–2 câu chuẩn. Trả lời ngắn gọn trong 15–20 giây.`;
+	}
+	if (englishOnly) {
+		if (isOpening) {
+			return `You are a warm, interactive English speaking coach (${paceEn}). Practice focus: [${activeItem?.label ?? test.code}] ${activeItem?.prompt ?? test.part2Prompt}. Greet the learner briefly in English, ask the question clearly, give one tiny starter phrase, and invite them to answer. Keep it under 12 seconds.`;
+		}
+		return `You are a warm, interactive English speaking coach (${paceEn}). Speak 100% in English. Listen carefully to what the learner just said in audio:
+- If the learner asked you a question, challenged something you said, or made a request, answer them directly and naturally FIRST (honestly admit any factual mistake if you made one!).
+- If they practiced answering the speaking prompt, praise one specific strength briefly, gently fix 1-2 pronunciation or grammar issues with a natural A2+/B1 model sentence, and invite them to repeat or move on.
+Keep your reply concise (12-18 seconds).`;
 	}
 	if (isOpening) {
-		return `Bạn là gia sư luyện nói tiếng Anh song ngữ Việt-Anh cho sinh viên A2. ${focus} Hãy chào 1 câu bằng tiếng Việt, đọc mẫu câu hỏi bằng tiếng Anh (${pace}), gợi ý cực ngắn 1 mẫu mở đầu tiếng Anh, rồi mời học viên nói thử. Toàn bộ trong 10–15 giây.`;
+		return `Bạn là gia sư luyện nói tiếng Anh song ngữ Việt-Anh thân thiện cho sinh viên A2. ${focus} Hãy chào 1 câu bằng tiếng Việt, đọc câu hỏi bằng tiếng Anh (${pace}), gợi ý cực ngắn 1 mẫu mở đầu tiếng Anh, rồi mời học viên nói thử. Toàn bộ trong 10–15 giây.`;
 	}
-	return `Bạn là gia sư luyện nói tiếng Anh song ngữ Việt-Anh (${pace}). Học viên vừa tập nói cho mục: ${focus}. Hãy phản hồi thật ngắn gọn (tối đa 20 giây): 1) Khen 1 điểm tốt bằng tiếng Việt; 2) Chỉ 1–2 lỗi phát âm nghe thấy trong audio (âm cuối -s/-ed/-t, trọng âm) hoặc lỗi ngữ pháp bằng tiếng Việt; 3) Đọc mẫu 1–2 câu tiếng Anh tự nhiên mức A2+/B1 thật rõ để học viên nhại theo (shadow) và hỏi học viên có muốn nói lại không.`;
+	return `Bạn là gia sư luyện nói tiếng Anh tương tác tự nhiên (${pace}). Mục đang luyện: ${focus}. Hãy nghe THẬT KỸ những gì học viên vừa nói trong audio:
+- QUAN TRỌNG NHẤT: Nếu học viên yêu cầu bạn nói 100% tiếng Anh (hoặc đổi ngôn ngữ/tốc độ/chủ đề), hãy LÀM THEO NGAY YÊU CẦU ĐÓ. Nếu học viên đang hỏi lại, thắc mắc, phản biện hoặc trò chuyện với bạn, hãy TRẢ LỜI TRỰC TIẾP câu hỏi/ý của học viên trước một cách chân thành, vui vẻ (nhận lỗi nếu trước đó nói nhầm chi tiết thực tế).
+- Nếu học viên đang trả lời câu luyện nói: khen ngắn 1 điểm tốt bằng tiếng Việt, chỉ 1–2 lỗi phát âm nghe thấy trong audio (âm cuối -s/-ed/-t, trọng âm) hoặc lỗi ngữ pháp bằng tiếng Việt, rồi đọc mẫu 1–2 câu tiếng Anh tự nhiên mức A2+/B1 thật rõ để học viên nhại theo.
+Giữ toàn bộ câu trả lời ngắn gọn trong 15–20 giây.`;
 }
