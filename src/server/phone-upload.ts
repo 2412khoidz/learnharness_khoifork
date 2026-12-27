@@ -1561,7 +1561,9 @@ function dispatchPhoneCompanionRoutes(
 							? 10 * 1024 * 1024 + 64 * 1024
 							: pathname === "/api/oral-exam/speaking-grade"
 								? 8 * 1024 * 1024 + 64 * 1024
-								: 256 * 1024;
+								: pathname === "/api/oral-exam/speaking-coach"
+									? 4 * 1024 * 1024 + 64 * 1024
+									: 256 * 1024;
 				const body = method === "GET" || method === "DELETE" ? undefined : Uint8Array.from(await readRequestBytes(req, bodyLimit));
 				const { dispatchPhoneVoice } = await import("./phone-voice.ts");
 				const request = new Request("http://127.0.0.1" + pathname + url.search, { method, headers, body });

@@ -79,6 +79,12 @@ export async function dispatchPhoneVoice(request: Request, ownedExams: Set<strin
 				return (await import("../../app/api/oral-exam/speaking-stt/route.ts")).POST(request);
 			case "/api/oral-exam/speaking-grade":
 				return (await import("../../app/api/oral-exam/speaking-grade/route.ts")).POST(request);
+			case "/api/oral-exam/speaking-guide":
+				return (await import("../../app/api/oral-exam/speaking-guide/route.ts")).POST(request);
+			case "/api/oral-exam/speaking-coach":
+				return (await import("../../app/api/oral-exam/speaking-coach/route.ts")).POST(request);
+			case "/api/oral-exam/speaking-flashcard":
+				return (await import("../../app/api/oral-exam/speaking-flashcard/route.ts")).POST(request);
 			case "/api/chats": {
 				const body = await request.json().catch(() => null) as { oralExamTopic?: unknown; oralExamSourceChatId?: unknown } | null;
 				if (typeof body?.oralExamTopic !== "string" || !body.oralExamTopic.trim()) return invalid("Thiếu chủ đề vấn đáp.", 400);

@@ -15,6 +15,7 @@ import { rightPanelOrigin } from "./right-panel-state";
 import { PathInput, pathInputClassName } from "@/components/path-input";
 import { PhoneUploadButton } from "@/components/phone-upload-button";
 import { QuestionOralExam } from "@/components/question-oral-exam";
+import { QuestionSpeakingCoach } from "@/components/question-speaking-coach";
 import { MalformedQuestion } from "@/components/malformed-question";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { QuestionPreview } from "@/components/question-preview";
@@ -1207,6 +1208,17 @@ function QuestionDockForm({
 								source={() => oralExamSource(qd.question, qd.context)}
 								disabled={!active || compactionRunning || !!preparing}
 								onAnswer={acceptOralAnswer}
+							/>}
+							{qd.mode === "text" && !oralExam && <QuestionSpeakingCoach
+								question={qd.question}
+								disabled={!active || compactionRunning || !!preparing}
+								onInsertAnswer={(spoken) => {
+									const cur = answerTextRef.current || text;
+									const next = cur.trim() ? `${cur.trimEnd()}\n${spoken}` : spoken;
+									answerTextRef.current = next;
+									setText(next);
+									answerRef.current?.focus();
+								}}
 							/>}
 						</span>
 						<Button

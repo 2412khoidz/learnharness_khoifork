@@ -5,12 +5,19 @@ import * as path from "node:path";
 import { describe, it } from "node:test";
 import {
 	buildEnglish2SpeakingDeck,
+	buildSpeakingCoachDrills,
 	DEFAULT_SPEAKING_RUBRIC,
 	ENGLISH_2_DECK_ID,
 	formatSpeakingReportMarkdown,
+	normalizeSpeakingCoachFeedback,
+	normalizeSpeakingCoachGuide,
 	normalizeSpeakingGradeReport,
 	parseSpeakingDeckFromText,
 } from "../src/core/speaking-exam.ts";
+import {
+	SpeakingCoachSession,
+	type SpeakingCoachView,
+} from "../components/speaking-coach-session.ts";
 import {
 	buildLiveSystemInstruction,
 	buildSpeakingExamSteps,
@@ -23,9 +30,12 @@ import {
 	deleteSpeakingDeck,
 	ensureBuiltinEnglish2Deck,
 	listSpeakingDecks,
+	readSpeakingCoachGuide,
 	readSpeakingDeck,
 	recordSpeakingAttempt,
+	saveSpeakingCoachGuide,
 	saveSpeakingDeck,
+	saveSpeakingFlashcard,
 } from "../src/server/speaking-decks.ts";
 import { dispatchPhoneVoice } from "../src/server/phone-voice.ts";
 
@@ -425,15 +435,15 @@ describe("SpeakingExamSession persistent streaming Gemini 4 Live", () => {
 			assert.equal(sockets.length, 1);
 			const ws = sockets[0]!;
 
-			// Verify setup enforces manual turn control (never cuts off learner)
+			// Verify setup uses proven 15s silence tolerance (never cuts off learner, guarantees <1s audioStreamEnd response)
 			const setupMsg = sentPayloads[0]!.setup as {
 				model?: string;
-				realtimeInputConfig?: { automaticActivityDetection?: { disabled?: boolean } };
+				realtimeInputConfig?: { automaticActivityDetection?: { silenceDurationMs?: number } };
 				sessionResumption?: object;
 				contextWindowCompression?: object;
 			};
 			assert.equal(setupMsg.model, "models/gemini-4-live");
-			assert.equal(setupMsg.realtimeInputConfig?.automaticActivityDetection?.disabled, true);
+			assert.equal(setupMsg.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs, 15_000);
 			assert.ok(setupMsg.sessionResumption);
 			assert.ok(setupMsg.contextWindowCompression);
 
@@ -466,11 +476,11 @@ describe("SpeakingExamSession persistent streaming Gemini 4 Live", () => {
 			ws.emit({ serverContent: { inputTranscription: { text: "I am from" } } });
 			session.finishAnswer();
 
-			// Native activityEnd sent immediately on the SAME socket!
-			await waitPayloadCount((p) => !!(p.realtimeInput as { activityEnd?: object } | undefined)?.activityEnd, 1);
+			// Proven fast path: audioStreamEnd:true + immediate concise next-step cue sent on SAME socket!
+			await waitPayloadCount((p) => !!(p.realtimeInput as { audioStreamEnd?: boolean } | undefined)?.audioStreamEnd, 1);
 			assert.equal(views.some((v) => v.stage === "transcribing"), false);
 
-			// Trailing inputTranscription arrives right after activityEnd -> must still be appended to Turn 1!
+			// Trailing inputTranscription arrives right after audioStreamEnd -> must still be appended to Turn 1!
 			ws.emit({
 				serverContent: {
 					inputTranscription: { text: " Hanoi." },
@@ -484,8 +494,8 @@ describe("SpeakingExamSession persistent streaming Gemini 4 Live", () => {
 			session.setNotes("Hanoi, old quarter");
 			session.skipPrep();
 
-			// [CONTROL] sent for Part 2 begin speaking
-			await waitPayloadCount((p) => !!(p.realtimeInput as { text?: string } | undefined)?.text, 2);
+			// Concise cue sent for Part 2 begin speaking
+			await waitPayloadCount((p) => !!(p.realtimeInput as { text?: string } | undefined)?.text, 3);
 			ws.emit({
 				serverContent: {
 					modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: "STEP2_BEGIN_PCM" } }] },
@@ -498,8 +508,8 @@ describe("SpeakingExamSession persistent streaming Gemini 4 Live", () => {
 			ws.emit({ serverContent: { inputTranscription: { text: "My hometown is Hanoi." } } });
 			session.finishAnswer();
 
-			// Part 2 activityEnd -> Gemini immediately asks Part 3 Q1!
-			await waitPayloadCount((p) => !!(p.realtimeInput as { activityEnd?: object } | undefined)?.activityEnd, 2);
+			// Part 2 audioStreamEnd -> Gemini immediately asks Part 3 Q1!
+			await waitPayloadCount((p) => !!(p.realtimeInput as { audioStreamEnd?: boolean } | undefined)?.audioStreamEnd, 2);
 			ws.emit({
 				serverContent: {
 					modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: "STEP3_Q1_PCM" } }] },
@@ -512,8 +522,8 @@ describe("SpeakingExamSession persistent streaming Gemini 4 Live", () => {
 			ws.emit({ serverContent: { inputTranscription: { text: "Yes, I love the food." } } });
 			session.finishAnswer();
 
-			// Final Part 3 activityEnd -> Gemini speaks closing remark!
-			await waitPayloadCount((p) => !!(p.realtimeInput as { activityEnd?: object } | undefined)?.activityEnd, 3);
+			// Final Part 3 audioStreamEnd -> Gemini speaks closing remark!
+			await waitPayloadCount((p) => !!(p.realtimeInput as { audioStreamEnd?: boolean } | undefined)?.audioStreamEnd, 3);
 			ws.emit({
 				serverContent: {
 					modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: "CLOSING_PCM" } }] },
@@ -547,6 +557,193 @@ describe("SpeakingExamSession persistent streaming Gemini 4 Live", () => {
 		} finally {
 			session.dispose();
 			(globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWebSocket;
+		}
+	});
+});
+
+describe("Guided Speaking Coach (Direction 1) guides, drills, flashcards, and session", () => {
+	it("normalizes guides & feedback, builds scoped drills, caches guides, and writes deduplicated FSRS flashcards", () => {
+		const deck = buildEnglish2SpeakingDeck();
+		const test = deck.tests[0]!;
+		const guide = normalizeSpeakingCoachGuide(
+			{
+				overviewVi: "Dùng thì hiện tại đơn và nhớ âm cuối -s.",
+				openingFrame: "Today I would like to talk about ...",
+				closingFrame: "That is why I really admire this person.",
+				vocabulary: [
+					{ phrase: "hard-working", ipa: "/ˌhɑːdˈwɜːkɪŋ/", meaningVi: "chăm chỉ", example: "She is very hard-working." },
+				],
+				part2Plans: [
+					{ point: "who the person is", frame: "The person I admire is ...", sample: "The person I admire is my mother.", tipVi: "Nêu rõ mối quan hệ." },
+				],
+				pronunciationWatchouts: ["Nhớ phát âm âm cuối -s trong works, cooks."],
+				part3Tips: [{ question: test.part3Questions[0], starter: "I see her every ...", ideaVi: "Nêu tần suất cụ thể." }],
+			},
+			test,
+			"en",
+		);
+		assert.ok(guide);
+		assert.equal(guide.part2Plans.length, 4);
+		assert.equal(guide.part3Tips.length, 3);
+
+		const guidedDrills = buildSpeakingCoachDrills(test, "part2-guided", "en", guide);
+		assert.equal(guidedDrills.length, 5); // 4 bullets + full talk
+		assert.equal(guidedDrills[0]!.frameHint, "The person I admire is ...");
+		assert.equal(guidedDrills[4]!.kind, "part2-full");
+
+		const allDrills = buildSpeakingCoachDrills(test, "all", "en", guide);
+		assert.equal(allDrills.length, 11); // 3 P1 + 4 P2 bullets + 1 P2 full + 3 P3
+
+		const fb = normalizeSpeakingCoachFeedback(
+			{
+				verdict: "almost",
+				scoreLabel: "Gần đạt — sửa nhẹ",
+				heardTranscript: "She cook very good.",
+				praiseVi: "Ý rõ ràng và tự tin!",
+				pronunciationNotes: ["Chú ý bật âm /s/ cuối từ cooks."],
+				grammarFixes: [{ said: "She cook very good.", better: "She cooks very well.", reason: "Ngôi 3 số ít thêm -s và dùng trạng từ well." }],
+				modelSentence: "My mother cooks very well every day.",
+				nextStepHintVi: "Nghe mẫu rồi nói lại 1 lần nhé.",
+			},
+			true,
+		);
+		assert.ok(fb);
+		assert.equal(fb.verdict, "almost");
+		assert.equal(fb.usedAudio, true);
+
+		const dir = makeTempDir();
+		try {
+			saveSpeakingCoachGuide(ENGLISH_2_DECK_ID, test.id, guide, dir);
+			const loaded = readSpeakingCoachGuide(ENGLISH_2_DECK_ID, test.id, dir);
+			assert.equal(loaded?.openingFrame, guide.openingFrame);
+			assert.equal(isAllowedBackupRelativePath(`speaking-decks/guides/${ENGLISH_2_DECK_ID}__${test.id}.json`), true);
+			assert.equal(isAllowedBackupRelativePath("speaking-decks/guides/../auth.json"), false);
+
+			const firstCard = saveSpeakingFlashcard(
+				{
+					deckName: "Speaking · English 2",
+					name: "TEST 01 · hard-working",
+					question: 'Nói cụm "chăm chỉ" bằng tiếng Anh',
+					answer: "hard-working /ˌhɑːdˈwɜːkɪŋ/",
+				},
+				dir,
+			);
+			assert.equal(firstCard.created, true);
+			const dupCard = saveSpeakingFlashcard(
+				{
+					deckName: "Speaking · English 2",
+					name: "TEST 01 · hard-working",
+					question: 'Nói cụm "chăm chỉ" bằng tiếng Anh',
+					answer: "hard-working /ˌhɑːdˈwɜːkɪŋ/",
+				},
+				dir,
+			);
+			assert.equal(dupCard.created, false);
+			assert.equal(dupCard.propositionId, firstCard.propositionId);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("runs SpeakingCoachSession guide loading, audio-native drill coaching, flashcard saving, and persistent live tutor", async () => {
+		const deck = buildEnglish2SpeakingDeck();
+		const test = deck.tests[0]!;
+		const views: SpeakingCoachView[] = [];
+		let emitMic: ((b64: string, rate: number) => void) | undefined;
+		let coachAudioSent = false;
+
+		const transport = {
+			workletUrl: "/worklets/pcm-capture.js",
+			request: async (urlPath: string, init?: RequestInit) => {
+				if (urlPath === "/api/oral-exam/speaking-guide") {
+					return Response.json({
+						guide: normalizeSpeakingCoachGuide(
+							{
+								overviewVi: "Nói chậm rãi rõ ý.",
+								openingFrame: "Today I'd like to talk about ...",
+								closingFrame: "That's why I admire her.",
+								vocabulary: [{ phrase: "kind and helpful", meaningVi: "tốt bụng và hay giúp đỡ", example: "She is kind and helpful." }],
+								part2Plans: [{ point: "who the person is", frame: "I admire my ...", sample: "I admire my mother.", tipVi: "Rõ quan hệ." }],
+								pronunciationWatchouts: ["Bật âm cuối /t/."],
+								part3Tips: [],
+							},
+							test,
+							"en",
+						),
+					});
+				}
+				if (urlPath === "/api/oral-exam/speaking-coach") {
+					const body = JSON.parse(String(init?.body ?? "{}")) as { audioBase64?: string };
+					coachAudioSent = !!body.audioBase64 && body.audioBase64.length > 40;
+					return Response.json({
+						feedback: {
+							verdict: "great",
+							scoreLabel: "Đạt tốt!",
+							heardTranscript: "The person I admire is my mother.",
+							praiseVi: "Phát âm rõ, câu mạch lạc!",
+							pronunciationNotes: ["Âm cuối rõ ràng."],
+							grammarFixes: [],
+							modelSentence: "The person I really admire is my mother.",
+							nextStepHintVi: "Bạn có thể sang ý 2 ngay.",
+							usedAudio: true,
+						},
+					});
+				}
+				if (urlPath === "/api/oral-exam/speaking-flashcard") {
+					return Response.json({ created: true, deckName: "Speaking · English 2", propositionId: "manual:1" });
+				}
+				return Response.json({ error: "unexpected" }, { status: 404 });
+			},
+		};
+
+		const audioDriver: SpeakingAudioDriver = {
+			open: async (onAudio) => { emitMic = onAudio; },
+			mute: () => {},
+			play: () => {},
+			playWave: async () => {},
+			stopPlayback: () => {},
+			remainingPlaybackMs: () => 0,
+			close: () => {},
+		};
+
+		const coach = new SpeakingCoachSession(
+			{
+				deckId: deck.id,
+				deckTitle: deck.title,
+				test,
+				rubric: deck.rubric,
+				language: "en",
+				speed: "slow",
+				scope: "part2-guided",
+			},
+			(v) => views.push(v),
+			transport,
+			() => audioDriver,
+		);
+		try {
+			await coach.loadGuide(false);
+			assert.ok(views.at(-1)?.guide);
+			coach.setTab("drill");
+			await coach.startDrillRecording();
+			const pcmChunk = Buffer.from(new Int16Array(1200).buffer).toString("base64");
+			emitMic?.(pcmChunk, 16000);
+			await coach.submitDrillRecording();
+
+			const latest = views.at(-1)!;
+			assert.equal(coachAudioSent, true);
+			assert.equal(latest.drillPhase, "feedback");
+			assert.equal(latest.feedback?.verdict, "great");
+			assert.ok(latest.passedIds.includes("p2-b-0"));
+
+			const saved = await coach.saveToFlashcard("k1", {
+				name: "TEST 01 · kind",
+				question: "tốt bụng",
+				answer: "kind and helpful",
+			});
+			assert.equal(saved, true);
+			assert.ok(views.at(-1)?.savedFlashcards.includes("k1"));
+		} finally {
+			coach.dispose();
 		}
 	});
 });

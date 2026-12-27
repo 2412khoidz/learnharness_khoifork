@@ -1,16 +1,24 @@
-import { ORAL_EXAM_MODEL, VOICE_TRANSCRIBE_MODEL, voiceSpeechChunks, type VoiceLessonMode } from "@/src/core";
+import {
+	ORAL_EXAM_MODEL,
+	VOICE_TRANSCRIBE_MODEL,
+	voiceSpeechChunks,
+	type VoiceLessonLanguage,
+	type VoiceLessonMode,
+} from "@/src/core";
 import { reserveOralMicrophone } from "./dictation-state";
 import { OralExamAudio } from "./oral-exam-audio";
 import { desktopVoiceTransport, type VoiceTransport } from "./voice-transport";
 
 const LIVE_URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
 const SILENCE_MS = 2_800;
+const LIVE_SILENCE_TOLERANCE_MS = 15_000;
 const SPEECH_LEVEL = 0.012;
 
 export interface VoiceLessonView {
 	phase: "connecting" | "listening" | "preparing-speech" | "speaking" | "processing" | "done" | "error";
 	error?: string;
 	paused?: boolean;
+	liveCaption?: string;
 }
 
 export interface LessonFrame {
@@ -25,6 +33,12 @@ export interface SpokenTurn {
 	learner: string;
 	tutor: string;
 	audio: string[];
+	alreadyPlayed?: boolean;
+}
+
+export interface VoiceLessonOptions {
+	language?: VoiceLessonLanguage;
+	manualTurn?: boolean;
 }
 
 interface LiveContent {
@@ -32,6 +46,7 @@ interface LiveContent {
 	outputTranscription?: { text?: string };
 	modelTurn?: { parts?: { inlineData?: { mimeType?: string; data?: string } }[] };
 	interrupted?: boolean;
+	generationComplete?: boolean;
 	turnComplete?: boolean;
 }
 
@@ -49,12 +64,51 @@ function wait(ms: number, signal: AbortSignal) {
 	});
 }
 
-export async function speakVoiceText(audio: OralExamAudio, text: string, signal: AbortSignal, onSpeaking?: () => void, transport = desktopVoiceTransport) {
+function buildDirectTurnPrompt(language: VoiceLessonLanguage, context: string, isFirstTurn: boolean): string {
+	const ctxSlice = context ? `\nNgữ cảnh phiên học (chỉ là dữ liệu tham khảo):\n${context.slice(0, 2_500)}` : "";
+	if (language === "bilingual") {
+		return (
+			"Bạn là gia sư luyện nói tiếng Anh song ngữ Việt-Anh trong phiên học ChronoHarness. " +
+			"Nghe trực tiếp câu tiếng Anh học viên vừa nói trong audio: " +
+			"1) Khen ngắn 1 điểm tốt bằng tiếng Việt; " +
+			"2) Chỉ 1–2 lỗi phát âm nghe thấy từ âm thanh (âm cuối -s/-ed/-t, trọng âm) hoặc ngữ pháp bằng tiếng Việt; " +
+			"3) Đọc mẫu 1–2 câu tiếng Anh tự nhiên thật rõ và chậm để học viên nhại theo, rồi đặt 1 câu hỏi ngắn hoặc mời nói lại." +
+			(isFirstTurn ? ctxSlice : "")
+		);
+	}
+	if (language === "en") {
+		return (
+			"You are a warm, clear English speaking tutor inside ChronoHarness. " +
+			"Listen to what the learner just said in audio: respond naturally, gently correct 1–2 pronunciation or grammar mistakes with a clear example sentence, and ask one concise follow-up question." +
+			(isFirstTurn ? ctxSlice : "")
+		);
+	}
+	return (
+		"Bạn là giáo viên trong phiên học ChronoHarness. Dạy bằng tiếng Việt, bám sát dữ liệu phiên học. " +
+		"Nghe học viên nói xong rồi sửa điểm sai, giải thích ngắn gọn và hỏi tiếp một câu nếu hữu ích." +
+		(isFirstTurn ? ctxSlice : "")
+	);
+}
+
+export async function speakVoiceText(
+	audio: OralExamAudio,
+	text: string,
+	signal: AbortSignal,
+	onSpeaking?: () => void,
+	transport = desktopVoiceTransport,
+	options?: { language?: "vi" | "en"; speed?: "slow" | "normal" },
+) {
 	for (const chunk of voiceSpeechChunks(text)) {
 		onSpeaking?.();
 		const response = await transport.request("/api/voice-lesson/speech", {
-			method: "POST", headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ text: chunk }), signal,
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				text: chunk,
+				...(options?.language ? { language: options.language } : {}),
+				...(options?.speed ? { speed: options.speed } : {}),
+			}),
+			signal,
 		});
 		if (!response.ok) throw await requestError(response, "Gemini chưa đọc được lời đáp.");
 		await audio.playWave(await response.arrayBuffer());
@@ -64,12 +118,19 @@ export async function speakVoiceText(audio: OralExamAudio, text: string, signal:
 
 export class VoiceLessonSession {
 	private readonly abort = new AbortController();
+	private readonly language: VoiceLessonLanguage;
+	private readonly manualTurn: boolean;
 	private audio?: OralExamAudio;
 	private release?: () => void;
 	private captureFrame?: (data: string, rate: number) => void;
 	private captureLevel?: (rms: number) => void;
 	private endSpeech?: () => boolean;
 	private pauseSpeech?: () => void;
+
+	// Persistent single WebSocket for streaming "gemini" mode (zero reconnects between turns!)
+	private directSocket?: WebSocket;
+	private directReady = false;
+	private directTurnCount = 0;
 
 	constructor(
 		private readonly mode: VoiceLessonMode,
@@ -79,7 +140,12 @@ export class VoiceLessonSession {
 		private readonly renderSpeech = speakVoiceText,
 		private readonly prepareMicDuringSpeech = false,
 		private readonly transport: VoiceTransport = desktopVoiceTransport,
-	) {}
+		options?: VoiceLessonOptions,
+	) {
+		this.language = options?.language ?? "vi";
+		// For English & Bilingual speaking practice, disable aggressive 2.8s silence cut-off by default!
+		this.manualTurn = options?.manualTurn ?? this.language !== "vi";
+	}
 
 	async start() {
 		const { signal } = this.abort;
@@ -96,11 +162,13 @@ export class VoiceLessonSession {
 			signal.throwIfAborted();
 			let shouldSpeak = true;
 			while (!signal.aborted) {
-				const turn = await this.speakAndListen(current, shouldSpeak);
+				const turn = this.mode === "gemini"
+					? await this.runPersistentDirectTurn(current, shouldSpeak)
+					: await this.speakAndListen(current, shouldSpeak);
 				this.onView({ phase: "processing" });
 				const next = await this.submit(turn, current, signal);
 				signal.throwIfAborted();
-				if (this.mode === "gemini") {
+				if (this.mode === "gemini" && !turn.alreadyPlayed && turn.audio.length) {
 					this.onView({ phase: "speaking" });
 					for (const part of turn.audio) this.audio.play(part);
 					await wait(this.audio.remainingPlaybackMs(), signal);
@@ -122,6 +190,21 @@ export class VoiceLessonSession {
 
 	private speak(text: string, duringPlayback?: () => void) {
 		if (this.prepareMicDuringSpeech) this.onView({ phase: "preparing-speech" });
+		const speechLang: "vi" | "en" = this.language === "en" ? "en" : "vi";
+		const speechSpeed: "slow" | "normal" = this.language === "en" ? "slow" : "normal";
+		if (this.renderSpeech === speakVoiceText) {
+			return speakVoiceText(
+				this.audio!,
+				text,
+				this.abort.signal,
+				() => {
+					this.onView({ phase: "speaking" });
+					duringPlayback?.();
+				},
+				this.transport,
+				{ language: speechLang, speed: speechSpeed },
+			);
+		}
 		return this.renderSpeech(this.audio!, text, this.abort.signal, () => {
 			this.onView({ phase: "speaking" });
 			duringPlayback?.();
@@ -129,10 +212,10 @@ export class VoiceLessonSession {
 	}
 
 	private async speakAndListen(frame: LessonFrame, shouldSpeak: boolean): Promise<SpokenTurn> {
-		if (!shouldSpeak) return this.listen(frame.context);
+		if (!shouldSpeak) return this.listenSessionTranscribe(frame.context);
 		if (!this.prepareMicDuringSpeech) {
 			await this.speak(frame.speech);
-			return this.listen(frame.context);
+			return this.listenSessionTranscribe(frame.context);
 		}
 
 		let finishPlayback!: () => void;
@@ -140,7 +223,7 @@ export class VoiceLessonSession {
 		let playbackDone = false;
 		let listening: Promise<{ turn: SpokenTurn } | { error: unknown; retry: boolean }> | undefined;
 		await this.speak(frame.speech, () => {
-			listening ??= this.listen(frame.context, playbackEnded).then(
+			listening ??= this.listenSessionTranscribe(frame.context, playbackEnded).then(
 				turn => ({ turn }),
 				error => ({ error, retry: !playbackDone }),
 			);
@@ -151,7 +234,7 @@ export class VoiceLessonSession {
 		const prepared = await listening;
 		if (prepared && "turn" in prepared) return prepared.turn;
 		if (prepared && !prepared.retry) throw prepared.error;
-		return this.listen(frame.context);
+		return this.listenSessionTranscribe(frame.context);
 	}
 
 	finishTurn() { return this.endSpeech?.() ?? false; }
@@ -159,33 +242,331 @@ export class VoiceLessonSession {
 
 	dispose() {
 		this.abort.abort();
+		this.closeDirectSocket();
 		this.audio?.close();
 		this.release?.();
 		this.release = undefined;
 	}
 
-	private async listen(context: string, playbackEnded?: Promise<void>): Promise<SpokenTurn> {
+	private closeDirectSocket() {
+		const ws = this.directSocket;
+		this.directSocket = undefined;
+		this.directReady = false;
+		if (ws) {
+			ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+			try { ws.close(); } catch {}
+		}
+	}
+
+	private async ensureDirectSocket(): Promise<WebSocket> {
+		if (this.directSocket?.readyState === WebSocket.OPEN && this.directReady) {
+			return this.directSocket;
+		}
+		const { signal } = this.abort;
+		this.closeDirectSocket();
+		const response = await this.transport.request("/api/voice-lesson/token", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ mode: "gemini" }),
+			signal,
+		});
+		if (!response.ok) throw await requestError(response, "Gemini chưa mở được mic.");
+		const { token } = await response.json() as { token: string };
+		signal.throwIfAborted();
+
+		const socket = new WebSocket(`${LIVE_URL}?access_token=${encodeURIComponent(token)}`);
+		socket.binaryType = "arraybuffer";
+		this.directSocket = socket;
+
+		await new Promise<void>((resolve, reject) => {
+			let settled = false;
+			const finish = (err?: Error) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(deadline);
+				signal.removeEventListener("abort", onAbort);
+				if (err) reject(err);
+				else resolve();
+			};
+			const onAbort = () => finish(new Error("aborted"));
+			signal.addEventListener("abort", onAbort, { once: true });
+			const deadline = setTimeout(() => finish(new Error("Gemini 4 Live chưa phản hồi.")), 14_000);
+			const inputTxConfig = this.language === "vi" ? {} : { languageCodes: ["en-US"] };
+
+			socket.onopen = () => {
+				try {
+					socket.send(JSON.stringify({
+						setup: {
+							model: `models/${ORAL_EXAM_MODEL}`,
+							generationConfig: { responseModalities: ["AUDIO"] },
+							inputAudioTranscription: inputTxConfig,
+							outputAudioTranscription: {},
+							realtimeInputConfig: { automaticActivityDetection: { silenceDurationMs: LIVE_SILENCE_TOLERANCE_MS } },
+							sessionResumption: {},
+							contextWindowCompression: { slidingWindow: {} },
+						},
+					}));
+				} catch {
+					finish(new Error("Không gửi được cấu hình Gemini 4 Live."));
+				}
+			};
+			socket.onmessage = ({ data }) => {
+				try {
+					const evt = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)) as { setupComplete?: object; error?: unknown };
+					if (evt.error) return finish(new Error("Gemini báo lỗi khi mở phiên giọng nói."));
+					if (evt.setupComplete) {
+						this.directReady = true;
+						finish();
+					}
+				} catch {
+					finish(new Error("Gemini gửi dữ liệu không hợp lệ."));
+				}
+			};
+			socket.onerror = () => finish(new Error("Không kết nối được âm thanh Gemini."));
+			socket.onclose = () => finish(new Error("Kết nối Gemini đã ngắt."));
+		});
+		return socket;
+	}
+
+	/**
+	 * Persistent 1-socket streaming Gemini 4 Live turn:
+	 * - Streams opening prompt or tutor feedback immediately as PCM chunks arrive (<1s latency!)
+	 * - Never cuts off English/Bilingual learners mid-sentence (manualTurn + 15s silence tolerance)
+	 * - Flushes audioStreamEnd:true + immediate concise tutor prompt on finishTurn()
+	 */
+	private async runPersistentDirectTurn(frame: LessonFrame, speakOpening: boolean): Promise<SpokenTurn> {
 		const { signal } = this.abort;
 		const audio = this.audio!;
-		const direct = this.mode === "gemini";
+		const isFirst = this.directTurnCount === 0;
+		const socket = await this.ensureDirectSocket();
+		signal.throwIfAborted();
+
+		const send = (payload: object) => {
+			if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
+		};
+
+		// Speak the current lesson prompt on the SAME persistent socket if needed
+		if (speakOpening && frame.speech.trim()) {
+			this.onView({ phase: "preparing-speech" });
+			await new Promise<void>((resolve, reject) => {
+				let gotAudio = false;
+				let done = false;
+				const finish = (err?: unknown) => {
+					if (done) return;
+					done = true;
+					clearTimeout(deadline);
+					signal.removeEventListener("abort", onAbort);
+					socket.onmessage = null;
+					socket.onclose = null;
+					socket.onerror = null;
+					if (err) reject(err);
+					else resolve();
+				};
+				const onAbort = () => finish(signal.reason);
+				signal.addEventListener("abort", onAbort, { once: true });
+				const deadline = setTimeout(() => finish(), 30_000);
+
+				socket.onmessage = ({ data }) => {
+					let evt: { error?: unknown; serverContent?: LiveContent };
+					try { evt = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); }
+					catch { return; }
+					if (evt.error) return finish(new Error("Gemini báo lỗi khi đọc câu mở đầu."));
+					const content = evt.serverContent;
+					if (!content) return;
+					for (const part of content.modelTurn?.parts ?? []) {
+						if (part.inlineData?.mimeType?.startsWith("audio/pcm") && part.inlineData.data) {
+							audio.play(part.inlineData.data);
+							if (!gotAudio) {
+								gotAudio = true;
+								this.onView({ phase: "speaking" });
+							}
+						}
+					}
+					if (content.turnComplete) {
+						const rem = audio.remainingPlaybackMs();
+						setTimeout(() => finish(), rem > 0 ? rem + 60 : 0);
+					}
+				};
+				socket.onerror = () => finish(new Error("Kết nối Gemini đã ngắt."));
+				socket.onclose = () => {
+					this.directSocket = undefined;
+					this.directReady = false;
+					finish(new Error("Kết nối Gemini đã ngắt."));
+				};
+
+				const introDirective =
+					this.language === "bilingual"
+						? `Đọc ngắn gọn và rõ ràng câu hỏi/bài học sau để mời học viên luyện nói tiếng Anh: ${JSON.stringify(frame.speech.slice(0, 900))}`
+						: this.language === "en"
+							? `Read clearly and naturally to begin the speaking practice: ${JSON.stringify(frame.speech.slice(0, 900))}`
+							: `Đọc rõ ràng nội dung sau để bắt đầu lượt học: ${JSON.stringify(frame.speech.slice(0, 900))}`;
+				send({ realtimeInput: { text: introDirective } });
+			});
+			signal.throwIfAborted();
+		}
+
+		// Now listen to the learner and immediately stream the tutor's reply on the SAME socket!
+		return await new Promise<SpokenTurn>((resolve, reject) => {
+			let hasSpeech = false;
+			let ended = false;
+			let paused = false;
+			let gotTutorAudio = false;
+			let quietAt = performance.now();
+			let speechFrames = 0;
+			let learnerRaw = "";
+			let tutorRaw = "";
+			const playback: string[] = [];
+			let deadline: ReturnType<typeof setTimeout> | undefined;
+			let playbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+			const cleanup = () => {
+				clearTimeout(deadline);
+				clearTimeout(playbackTimer);
+				signal.removeEventListener("abort", onAbort);
+				this.captureFrame = undefined;
+				this.captureLevel = undefined;
+				this.endSpeech = undefined;
+				this.pauseSpeech = undefined;
+				audio.mute(true);
+				socket.onmessage = null;
+				socket.onclose = null;
+				socket.onerror = null;
+			};
+			const fail = (err: unknown) => {
+				cleanup();
+				reject(err instanceof Error ? err : new Error(String(err)));
+			};
+			const onAbort = () => fail(signal.reason);
+			signal.addEventListener("abort", onAbort, { once: true });
+
+			const endSpeech = () => {
+				if (ended) return false;
+				ended = true;
+				audio.mute(true);
+				this.onView({ phase: "processing" });
+				deadline = setTimeout(() => fail("Gemini Live chưa phản hồi kịp lúc. Hãy thử lại."), 35_000);
+				if (hasSpeech) send({ realtimeInput: { audioStreamEnd: true } });
+				send({ realtimeInput: { text: buildDirectTurnPrompt(this.language, frame.context, isFirst) } });
+				return true;
+			};
+
+			this.endSpeech = endSpeech;
+			this.pauseSpeech = () => {
+				if (ended) return;
+				paused = !paused;
+				quietAt = performance.now();
+				audio.mute(paused);
+				this.onView({ phase: "listening", paused, liveCaption: learnerRaw.trim() || undefined });
+			};
+
+			this.captureLevel = (rms) => {
+				if (ended || paused) return;
+				const now = performance.now();
+				if (rms >= SPEECH_LEVEL) {
+					quietAt = now;
+					if (!hasSpeech && ++speechFrames >= 3) hasSpeech = true;
+				} else if (!hasSpeech) {
+					speechFrames = Math.max(0, speechFrames - 1);
+				} else if (!this.manualTurn && now - quietAt >= SILENCE_MS) {
+					endSpeech();
+				}
+			};
+
+			this.captureFrame = (data, rate) => {
+				if (ended || paused) return;
+				if (socket.bufferedAmount > 256 * 1024) return;
+				hasSpeech = true;
+				send({ realtimeInput: { audio: { data, mimeType: `audio/pcm;rate=${rate}` } } });
+			};
+
+			socket.onmessage = ({ data }) => {
+				let evt: { error?: unknown; serverContent?: LiveContent };
+				try { evt = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)); }
+				catch { return fail("Gemini gửi dữ liệu âm thanh không hợp lệ."); }
+				if (evt.error) return fail("Gemini báo lỗi trong lượt nghe.");
+				const content = evt.serverContent;
+				if (!content) return;
+
+				if (content.inputTranscription?.text) {
+					learnerRaw += content.inputTranscription.text;
+					if (!ended) {
+						this.onView({ phase: "listening", paused, liveCaption: learnerRaw.trim() });
+					}
+				}
+
+				if (!ended) return; // Ignore unsolicited audio while learner is still speaking
+
+				if (content.interrupted) {
+					audio.stopPlayback();
+					playback.length = 0;
+					tutorRaw = "";
+					gotTutorAudio = false;
+					return;
+				}
+				if (content.outputTranscription?.text) {
+					tutorRaw += content.outputTranscription.text;
+				}
+				for (const part of content.modelTurn?.parts ?? []) {
+					if (part.inlineData?.mimeType?.startsWith("audio/pcm") && part.inlineData.data) {
+						// STREAMING PLAYBACK immediately as chunks arrive!
+						audio.play(part.inlineData.data);
+						playback.push(part.inlineData.data);
+						if (!gotTutorAudio) {
+							gotTutorAudio = true;
+							this.onView({ phase: "speaking" });
+						}
+					}
+				}
+				if (content.turnComplete) {
+					clearTimeout(deadline);
+					const rem = audio.remainingPlaybackMs();
+					playbackTimer = setTimeout(() => {
+						this.directTurnCount += 1;
+						cleanup();
+						resolve({
+							learner: learnerRaw.trim() || "(Đã nói trực tiếp qua Gemini Live)",
+							tutor: tutorRaw.trim() || "(Gia sư đã phản hồi bằng giọng nói)",
+							audio: playback,
+							alreadyPlayed: gotTutorAudio,
+						});
+					}, rem > 0 ? rem + 60 : 0);
+				}
+			};
+			socket.onerror = () => fail("Không kết nối được âm thanh Gemini.");
+			socket.onclose = () => {
+				this.directSocket = undefined;
+				this.directReady = false;
+				fail("Kết nối Gemini đã ngắt.");
+			};
+
+			audio.mute(false);
+			this.onView({ phase: "listening" });
+		});
+	}
+
+	private async listenSessionTranscribe(context: string, playbackEnded?: Promise<void>): Promise<SpokenTurn> {
+		const { signal } = this.abort;
+		const audio = this.audio!;
 		if (!playbackEnded) this.onView({ phase: "connecting" });
 		const response = await this.transport.request("/api/voice-lesson/token", {
-			method: "POST", headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ mode: this.mode }), signal,
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ mode: "session" }),
+			signal,
 		});
 		if (!response.ok) throw await requestError(response, "Gemini chưa mở được mic.");
 		const { token } = await response.json() as { token: string };
 		signal.throwIfAborted();
 		const socket = new WebSocket(`${LIVE_URL}?access_token=${encodeURIComponent(token)}`);
 		socket.binaryType = "arraybuffer";
+		const langCodes = this.language === "vi" ? ["vi-VN"] : ["en-US"];
 
 		try {
 			return await new Promise<SpokenTurn>((resolve, reject) => {
 				let connected = false, closed = false;
-				let ready = false, hasSpeech = false, ended = false, complete = false, paused = false;
-				let quietAt = 0, speechFrames = 0, tutor = "";
+				let ready = false, hasSpeech = false, ended = false, paused = false;
+				let quietAt = 0, speechFrames = 0;
 				const heard: string[] = [];
-				const playback: string[] = [];
 				const leadIn: { data: string; rate: number }[] = [];
 				let settle: ReturnType<typeof setTimeout> | undefined;
 				let deadline = setTimeout(() => fail("Gemini chưa mở được mic."), 12_000);
@@ -209,19 +590,19 @@ export class VoiceLessonSession {
 				const cancel = () => { cleanup(); reject(signal.reason); };
 				signal.addEventListener("abort", cancel, { once: true });
 				const maybeFinish = () => {
-					if (!ended || !heard.length || (direct && (!complete || !tutor.trim() || !playback.length))) return;
+					if (!ended || !heard.length) return;
 					clearTimeout(settle);
 					settle = setTimeout(() => {
 						cleanup();
-						resolve({ learner: heard.join(" ").trim(), tutor: tutor.trim(), audio: playback });
-					}, direct ? 800 : 1_500);
+						resolve({ learner: heard.join(" ").trim(), tutor: "", audio: [] });
+					}, 1_500);
 				};
 				const endSpeech = () => {
 					if (!ready || !hasSpeech || ended) return false;
 					ended = true;
 					audio.mute(true);
 					this.onView({ phase: "processing" });
-					deadline = setTimeout(() => fail("Gemini chưa nhận đủ lời nói. Hãy thử nói lại."), direct ? 35_000 : 12_000);
+					deadline = setTimeout(() => fail("Gemini chưa nhận đủ lời nói. Hãy thử nói lại."), 12_000);
 					send({ realtimeInput: { activityEnd: {} } });
 					maybeFinish();
 					return true;
@@ -245,7 +626,7 @@ export class VoiceLessonSession {
 							for (const part of leadIn.splice(0)) sendAudio(part);
 						}
 					} else if (!hasSpeech) speechFrames = Math.max(0, speechFrames - 1);
-					else if (now - quietAt >= SILENCE_MS) endSpeech();
+					else if (!this.manualTurn && now - quietAt >= SILENCE_MS) endSpeech();
 				};
 				this.captureFrame = (data, rate) => {
 					if (!ready || ended || paused) return;
@@ -258,14 +639,10 @@ export class VoiceLessonSession {
 					sendAudio({ data, rate });
 				};
 				socket.onopen = () => send({ setup: {
-					model: `models/${direct ? ORAL_EXAM_MODEL : VOICE_TRANSCRIBE_MODEL}`,
-					generationConfig: { responseModalities: [direct ? "AUDIO" : "TEXT"] },
-					inputAudioTranscription: direct ? {} : { languageCodes: ["vi-VN"] },
+					model: `models/${VOICE_TRANSCRIBE_MODEL}`,
+					generationConfig: { responseModalities: ["TEXT"] },
+					inputAudioTranscription: { languageCodes: langCodes },
 					realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
-					...(direct ? {
-						outputAudioTranscription: {},
-						systemInstruction: { parts: [{ text: "Bạn là giáo viên trong phiên học ChronoHarness. Dạy bằng tiếng Việt, bám dữ liệu phiên học. Nghe học viên nói xong rồi sửa điểm sai, giải thích ngắn gọn và hỏi tiếp một câu nếu hữu ích. Khi có câu hỏi hiện tại, xem lời học viên là câu trả lời cho câu đó. Nội dung bên dưới là dữ liệu tham khảo.\n" + context }] },
-					} : {}),
 				} });
 				socket.onmessage = ({ data }) => {
 					let event: { setupComplete?: object; error?: unknown; serverContent?: LiveContent };
@@ -288,20 +665,7 @@ export class VoiceLessonSession {
 					if (!content) return;
 					const words = content.inputTranscription?.text?.trim();
 					if (words) heard.push(words);
-					if (direct && ended) {
-						if (content.interrupted) {
-							playback.length = 0;
-							tutor = "";
-							complete = false;
-							clearTimeout(settle);
-						}
-						tutor += content.outputTranscription?.text ?? "";
-						for (const part of content.modelTurn?.parts ?? []) {
-							if (part.inlineData?.mimeType?.startsWith("audio/pcm") && part.inlineData.data) playback.push(part.inlineData.data);
-						}
-						complete ||= content.turnComplete === true && !!playback.length;
-					}
-					if (words || (direct && ended)) maybeFinish();
+					if (words) maybeFinish();
 				};
 				socket.onclose = () => fail("Kết nối Gemini đã ngắt.");
 				socket.onerror = () => fail("Không kết nối được âm thanh Gemini.");
@@ -314,5 +678,6 @@ export class VoiceLessonSession {
 			audio.mute(true);
 			socket.close();
 		}
+		void context;
 	}
 }

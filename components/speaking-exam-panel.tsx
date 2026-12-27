@@ -3,9 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
+	BookmarkPlusIcon,
 	CheckCircle2Icon,
 	EyeIcon,
 	EyeOffIcon,
+	GraduationCapIcon,
 	MicIcon,
 	MicOffIcon,
 	PhoneOffIcon,
@@ -22,11 +24,14 @@ import { Button } from "@/components/ui/button";
 import {
 	ORAL_EXAM_DEFAULT_EXAMINER,
 	resolveSlot,
+	type SpeakingCoachScope,
 	type SpeakingDeck,
 	type SpeakingEngineMode,
 	type SpeakingSpeed,
 	type SpeakingTestCard,
 } from "@/src/core";
+import { SpeakingCoachPanel } from "./speaking-coach-panel";
+import type { SpeakingCoachConfig } from "./speaking-coach-session";
 import { SpeakingExamSession, type SpeakingExamView } from "./speaking-exam-session";
 
 function formatClock(sec: number): string {
@@ -46,6 +51,10 @@ export function SpeakingExamPanel({ onSwitchTab }: { onSwitchTab?: () => void })
 	const [decks, setDecks] = useState<SpeakingDeck[]>([]);
 	const [deckId, setDeckId] = useState("");
 	const [testId, setTestId] = useState("");
+	const [studyMode, setStudyMode] = useState<"coach" | "mock">("coach");
+	const [coachScope, setCoachScope] = useState<SpeakingCoachScope>("part2-guided");
+	const [coachConfig, setCoachConfig] = useState<SpeakingCoachConfig | null>(null);
+	const [savedMockCards, setSavedMockCards] = useState<string[]>([]);
 	const [engine, setEngine] = useState<SpeakingEngineMode>("gemini-live");
 	const [speed, setSpeed] = useState<SpeakingSpeed>("slow");
 	const [showSubtitles, setShowSubtitles] = useState(false);
@@ -137,6 +146,31 @@ export function SpeakingExamPanel({ onSwitchTab }: { onSwitchTab?: () => void })
 		void session.start();
 	}
 
+	function startCoach(chosen?: SpeakingTestCard) {
+		const deck = activeDeck;
+		const test = chosen ?? activeTest;
+		if (!deck || !test) return;
+		setError(undefined);
+		setTestId(test.id);
+		setCoachConfig({
+			deckId: deck.id,
+			deckTitle: deck.title,
+			test,
+			rubric: deck.rubric,
+			language: deck.language,
+			speed,
+			scope: coachScope,
+			examinerModel: chosenExaminer
+				? { provider: chosenExaminer.provider, id: chosenExaminer.id }
+				: ORAL_EXAM_DEFAULT_EXAMINER,
+		});
+	}
+
+	function startSelected(chosen?: SpeakingTestCard) {
+		if (studyMode === "coach") startCoach(chosen);
+		else startTest(chosen);
+	}
+
 	function pickRandomAndStart() {
 		if (!activeDeck?.tests.length) return;
 		// Prefer unattempted or lower-scored tests slightly, otherwise pure uniform random
@@ -144,12 +178,30 @@ export function SpeakingExamPanel({ onSwitchTab }: { onSwitchTab?: () => void })
 		const pool = unattempted.length ? unattempted : activeDeck.tests;
 		const picked = pool[Math.floor(Math.random() * pool.length)]!;
 		setTestId(picked.id);
-		startTest(picked);
+		startSelected(picked);
+	}
+
+	async function saveMockCorrectionFlashcard(key: string, test: SpeakingTestCard, said: string, better: string, reason: string) {
+		if (savedMockCards.includes(key)) return;
+		try {
+			const res = await fetch("/api/oral-exam/speaking-flashcard", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					deckName: `Speaking · ${activeDeck?.title ?? "Practice"}`,
+					name: `${test.code} · Sửa câu`,
+					question: `Sửa câu nói này tự nhiên hơn: "${said}"`,
+					answer: `${better}${reason ? `\n(${reason})` : ""}`,
+				}),
+			});
+			if (res.ok) setSavedMockCards((prev) => [...prev, key]);
+		} catch {}
 	}
 
 	function resetToPicker() {
 		sessionRef.current?.dispose();
 		sessionRef.current = null;
+		setCoachConfig(null);
 		setView(undefined);
 	}
 
@@ -172,6 +224,21 @@ export function SpeakingExamPanel({ onSwitchTab }: { onSwitchTab?: () => void })
 			setImporting(false);
 			if (fileInputRef.current) fileInputRef.current.value = "";
 		}
+	}
+
+	if (coachConfig) {
+		return (
+			<SpeakingCoachPanel
+				config={coachConfig}
+				onExit={() => setCoachConfig(null)}
+				onStartMockTest={() => {
+					const targetTest = coachConfig.test;
+					setCoachConfig(null);
+					setStudyMode("mock");
+					setTimeout(() => startTest(targetTest), 0);
+				}}
+			/>
+		);
 	}
 
 	if (!view) {
@@ -294,56 +361,109 @@ export function SpeakingExamPanel({ onSwitchTab }: { onSwitchTab?: () => void })
 									</div>
 								</div>
 
-								<div className="grid grid-cols-1 gap-3 rounded-xl border bg-card p-4 sm:grid-cols-2">
-									<div className="space-y-1">
-										<label htmlFor="sp-engine" className="text-xs font-medium text-muted-foreground">Chế độ giọng nói</label>
-										<select
-											id="sp-engine"
-											value={engine}
-											onChange={(e) => setEngine(e.target.value === "quota-saver" ? "quota-saver" : "gemini-live")}
-											className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+								<div className="rounded-xl border bg-card p-4 space-y-3">
+									<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+										<button
+											type="button"
+											onClick={() => setStudyMode("coach")}
+											className={`rounded-lg border p-3 text-left transition-colors ${
+												studyMode === "coach" ? "border-primary bg-primary/5" : "border-border bg-background hover:bg-accent/50"
+											}`}
 										>
-											<option value="gemini-live">Gemini 4 Live (Thi thử chuẩn)</option>
-											<option value="quota-saver">Tiết kiệm quota (STT + Giọng máy)</option>
-										</select>
-									</div>
-									<div className="space-y-1">
-										<label htmlFor="sp-speed" className="text-xs font-medium text-muted-foreground">Tốc độ giám khảo</label>
-										<select
-											id="sp-speed"
-											value={speed}
-											onChange={(e) => setSpeed(e.target.value === "normal" ? "normal" : "slow")}
-											className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+											<div className="flex items-center gap-1.5 text-sm font-semibold">
+												<GraduationCapIcon className="size-4 text-primary" /> Luyện tập cùng gia sư (Dạy & Sửa từng câu)
+											</div>
+											<p className="mt-1 text-xs text-muted-foreground">
+												Học khung bài + từ vựng kèm IPA, tách nhỏ từng ý Part 2, sửa phát âm ngay từ ghi âm, hoặc gọi Gia sư Live song ngữ.
+											</p>
+										</button>
+										<button
+											type="button"
+											onClick={() => setStudyMode("mock")}
+											className={`rounded-lg border p-3 text-left transition-colors ${
+												studyMode === "mock" ? "border-primary bg-primary/5" : "border-border bg-background hover:bg-accent/50"
+											}`}
 										>
-											<option value="slow">Chậm rõ (phù hợp A2)</option>
-											<option value="normal">Tốc độ tự nhiên</option>
-										</select>
+											<div className="flex items-center gap-1.5 text-sm font-semibold">
+												<MicIcon className="size-4 text-primary" /> Thi thử chuẩn (Mock Test 3 phần)
+											</div>
+											<p className="mt-1 text-xs text-muted-foreground">
+												Phòng thi thật Part 1 → Part 2 (60s chuẩn bị + 1–2p nói) → Part 3, kết thúc mới chấm điểm thang 10 quy về 2.
+											</p>
+										</button>
 									</div>
-									<div className="space-y-1">
-										<label htmlFor="sp-model" className="text-xs font-medium text-muted-foreground">Model chấm điểm & nhận xét</label>
-										<select
-											id="sp-model"
-											value={examinerChoice}
-											onChange={(e) => setExaminerChoice(e.target.value)}
-											className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-										>
-											<option value="">Mặc định (Gemini Audio-native) · {defaultExaminerName}</option>
-											{selectableExaminers.map((m) => (
-												<option key={modelKey(m)} value={modelKey(m)}>
-													{m.provider === "chatgpt" ? "ChatGPT OAuth" : "Google"} · {m.name}
-												</option>
-											))}
-										</select>
-									</div>
-									<div className="flex items-end">
-										<label className="flex h-9 cursor-pointer items-center gap-2 text-sm">
-											<input
-												type="checkbox"
-												checked={showSubtitles}
-												onChange={(e) => setShowSubtitles(e.target.checked)}
-											/>
-											Hiện chữ câu hỏi giám khảo ngay (tắt = giống phòng thi)
-										</label>
+
+									<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+										{studyMode === "coach" ? (
+											<div className="space-y-1">
+												<label htmlFor="sp-scope" className="text-xs font-medium text-muted-foreground">Phạm vi luyện tập</label>
+												<select
+													id="sp-scope"
+													value={coachScope}
+													onChange={(e) => setCoachScope(e.target.value as SpeakingCoachScope)}
+													className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+												>
+													<option value="part2-guided">Part 2 tách 4 ý nhỏ → ghép bài 1–2p (Khuyên dùng)</option>
+													<option value="all">Luyện đủ 3 phần (Part 1 + Part 2 từng ý + Part 3)</option>
+													<option value="part1">Chỉ luyện Part 1 (3 câu cá nhân)</option>
+													<option value="part2-full">Chỉ luyện Part 2 trọn bài (1–2 phút)</option>
+													<option value="part3">Chỉ luyện Part 3 (3 câu hỏi phụ)</option>
+												</select>
+											</div>
+										) : (
+											<div className="space-y-1">
+												<label htmlFor="sp-engine" className="text-xs font-medium text-muted-foreground">Chế độ giọng nói</label>
+												<select
+													id="sp-engine"
+													value={engine}
+													onChange={(e) => setEngine(e.target.value === "quota-saver" ? "quota-saver" : "gemini-live")}
+													className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+												>
+													<option value="gemini-live">Gemini 4 Live (Thi thử chuẩn)</option>
+													<option value="quota-saver">Tiết kiệm quota (STT + Giọng máy)</option>
+												</select>
+											</div>
+										)}
+										<div className="space-y-1">
+											<label htmlFor="sp-speed" className="text-xs font-medium text-muted-foreground">Tốc độ nói mẫu / giám khảo</label>
+											<select
+												id="sp-speed"
+												value={speed}
+												onChange={(e) => setSpeed(e.target.value === "normal" ? "normal" : "slow")}
+												className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+											>
+												<option value="slow">Chậm rõ (phù hợp A2)</option>
+												<option value="normal">Tốc độ tự nhiên</option>
+											</select>
+										</div>
+										<div className="space-y-1">
+											<label htmlFor="sp-model" className="text-xs font-medium text-muted-foreground">Model gia sư & chấm điểm</label>
+											<select
+												id="sp-model"
+												value={examinerChoice}
+												onChange={(e) => setExaminerChoice(e.target.value)}
+												className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+											>
+												<option value="">Mặc định (Gemini Audio-native) · {defaultExaminerName}</option>
+												{selectableExaminers.map((m) => (
+													<option key={modelKey(m)} value={modelKey(m)}>
+														{m.provider === "chatgpt" ? "ChatGPT OAuth" : "Google"} · {m.name}
+													</option>
+												))}
+											</select>
+										</div>
+										{studyMode === "mock" && (
+											<div className="flex items-end">
+												<label className="flex h-9 cursor-pointer items-center gap-2 text-sm">
+													<input
+														type="checkbox"
+														checked={showSubtitles}
+														onChange={(e) => setShowSubtitles(e.target.checked)}
+													/>
+													Hiện chữ câu hỏi giám khảo ngay (tắt = giống phòng thi)
+												</label>
+											</div>
+										)}
 									</div>
 								</div>
 
@@ -351,14 +471,20 @@ export function SpeakingExamPanel({ onSwitchTab }: { onSwitchTab?: () => void })
 
 								<div className="flex flex-wrap items-center justify-between gap-3">
 									<div className="text-xs text-muted-foreground">
-										Mẹo: trên điện thoại vào Mobile Companion → tab <strong>Giọng nói</strong> → chọn <strong>Thi nói theo đề</strong> để luyện trực tiếp bằng mic điện thoại.
+										Mẹo: trên điện thoại vào Mobile Companion → tab <strong>Giọng nói</strong> → chọn <strong>Luyện cùng gia sư</strong> hoặc <strong>Thi thử</strong> bằng mic điện thoại.
 										<button type="button" className="ml-1 underline underline-offset-4 hover:text-foreground" onClick={() => open("keys", "GEMINI_API_KEY")}>
 											Cài đặt Google Key
 										</button>
 									</div>
-									<Button type="button" disabled={!activeTest} onClick={() => startTest(activeTest)}>
-										<MicIcon className="size-4" /> Bắt đầu {activeTest?.code}
-									</Button>
+									<div className="flex items-center gap-2">
+										<Button type="button" variant="outline" disabled={!activeTest} onClick={() => (studyMode === "coach" ? startTest(activeTest) : startCoach(activeTest))}>
+											{studyMode === "coach" ? "Thi thử luôn" : "Luyện trước"}
+										</Button>
+										<Button type="button" disabled={!activeTest} onClick={() => startSelected(activeTest)}>
+											{studyMode === "coach" ? <GraduationCapIcon className="size-4" /> : <MicIcon className="size-4" />}
+											{studyMode === "coach" ? `Luyện ${activeTest?.code}` : `Thi thử ${activeTest?.code}`}
+										</Button>
+									</div>
 								</div>
 							</>
 						)}
@@ -672,13 +798,31 @@ export function SpeakingExamPanel({ onSwitchTab }: { onSwitchTab?: () => void })
 								<div className="rounded-xl border bg-card p-4 space-y-2.5">
 									<h2 className="text-sm font-semibold">Sửa câu tự nhiên hơn (trình độ A2+/B1)</h2>
 									<div className="space-y-2.5">
-										{view.report.corrections.map((c, i) => (
-											<div key={i} className="rounded-lg border bg-background p-3 text-sm space-y-1">
-												<div className="text-muted-foreground line-through">{c.said}</div>
-												<div className="font-medium text-foreground">{c.better}</div>
-												{c.reason && <div className="text-xs text-muted-foreground">{c.reason}</div>}
-											</div>
-										))}
+										{view.report.corrections.map((c, i) => {
+											const fk = `mock:${test.id}:${i}:${c.better}`;
+											const saved = savedMockCards.includes(fk);
+											return (
+												<div key={i} className="rounded-lg border bg-background p-3 text-sm space-y-1">
+													<div className="flex items-start justify-between gap-2">
+														<div>
+															<div className="text-muted-foreground line-through">{c.said}</div>
+															<div className="font-medium text-foreground">{c.better}</div>
+														</div>
+														<Button
+															type="button"
+															size="xs"
+															variant="ghost"
+															disabled={saved}
+															onClick={() => void saveMockCorrectionFlashcard(fk, test, c.said, c.better, c.reason)}
+														>
+															<BookmarkPlusIcon className="size-3.5" />
+															{saved ? "Đã lưu" : "Lưu thẻ"}
+														</Button>
+													</div>
+													{c.reason && <div className="text-xs text-muted-foreground">{c.reason}</div>}
+												</div>
+											);
+										})}
 									</div>
 								</div>
 							)}

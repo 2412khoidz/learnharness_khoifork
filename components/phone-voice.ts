@@ -2,15 +2,18 @@ import {
 	ORAL_EXAM_DEFAULT_EXAMINER,
 	type ModelCatalogResponse,
 	type OralExamSetup,
+	type SpeakingCoachScope,
 	type SpeakingDeck,
 	type SpeakingEngineMode,
 	type SpeakingSpeed,
 	type SpeakingTestCard,
+	type VoiceLessonLanguage,
 	type VoiceLessonMode,
 } from "@/src/core";
 import { speakGeminiLive } from "./gemini-live-reader";
 import { OralExamBank } from "./oral-exam-bank";
 import { OralExamSession, type OralExamView } from "./oral-exam-session";
+import { SpeakingCoachSession, type SpeakingCoachView } from "./speaking-coach-session";
 import { SpeakingExamSession, type SpeakingExamView } from "./speaking-exam-session";
 import { VoiceLessonSession, type LessonFrame, type VoiceLessonView } from "./voice-lesson-session";
 import type { VoiceTransport } from "./voice-transport";
@@ -18,7 +21,7 @@ import type { VoiceTransport } from "./voice-transport";
 type LessonInfo = LessonFrame & { busy: boolean; examinerModel?: OralExamSetup["examinerModel"] };
 type PhoneSession = { id: string; title: string; oralExam?: boolean };
 type SourceContent = { context?: string; questions?: string[] };
-type VoiceSession = VoiceLessonSession | OralExamBank | OralExamSession | SpeakingExamSession;
+type VoiceSession = VoiceLessonSession | OralExamBank | OralExamSession | SpeakingExamSession | SpeakingCoachSession;
 
 function element<T extends HTMLElement = HTMLElement>(id: string) {
 	return document.getElementById(id) as T;
@@ -65,6 +68,7 @@ function mountPhoneVoice() {
 	const sourceWrap = element("phone-voice-source-wrap");
 	const source = element<HTMLSelectElement>("phone-voice-source");
 	const teacher = element<HTMLSelectElement>("phone-voice-teacher");
+	const lessonLang = element<HTMLSelectElement>("phone-voice-lesson-lang");
 	const instructor = element<HTMLSelectElement>("phone-voice-examiner");
 	const examLanguage = element<HTMLSelectElement>("phone-voice-language");
 	const instructions = element<HTMLTextAreaElement>("phone-voice-instructions");
@@ -79,7 +83,12 @@ function mountPhoneVoice() {
 	const status = element("phone-voice-status");
 	const transcript = element("phone-voice-transcript");
 
-	// Speaking exam DOM elements
+	// Speaking exam & coach DOM elements
+	const spModeCoachBtn = element<HTMLButtonElement>("phone-sp-mode-coach");
+	const spModeMockBtn = element<HTMLButtonElement>("phone-sp-mode-mock");
+	const spCoachOpts = element("phone-sp-coach-opts");
+	const spMockOpts = element("phone-sp-mock-opts");
+	const spScope = element<HTMLSelectElement>("phone-sp-scope");
 	const spDeckSelect = element<HTMLSelectElement>("phone-sp-deck");
 	const spRandomBtn = element<HTMLButtonElement>("phone-sp-random");
 	const spSummary = element("phone-sp-summary");
@@ -102,7 +111,9 @@ function mountPhoneVoice() {
 	let decks: SpeakingDeck[] = [];
 	let selectedDeckId = "";
 	let selectedTestId = "";
+	let spSubMode: "coach" | "mock" = "coach";
 	let lastSpRenderKey = "";
+	let lastCoachRenderKey = "";
 	let activeNotesTextarea: HTMLTextAreaElement | null = null;
 
 	async function json<T>(response: Promise<Response>): Promise<T> {
@@ -183,10 +194,14 @@ function mountPhoneVoice() {
 		const isSpeaking = mode === "speaking";
 		const isExam = mode === "exam";
 		const isLesson = mode === "lesson";
-		const runningSpeaking = active instanceof SpeakingExamSession;
+		const runningSpeaking = active instanceof SpeakingExamSession || active instanceof SpeakingCoachSession;
 		show(form, !runningSpeaking);
-		show(spStage, runningSpeaking || !spStage.classList.contains("hidden") && spStage.childElementCount > 0 && isSpeaking);
+		show(spStage, runningSpeaking || (!spStage.classList.contains("hidden") && spStage.childElementCount > 0 && isSpeaking));
 		show(element("phone-voice-speaking"), isSpeaking);
+		show(spCoachOpts, isSpeaking && spSubMode === "coach");
+		show(spMockOpts, isSpeaking && spSubMode === "mock");
+		spModeCoachBtn.classList.toggle("active", spSubMode === "coach");
+		spModeMockBtn.classList.toggle("active", spSubMode === "mock");
 		show(sourceWrap, !isSpeaking);
 		show(element("phone-voice-exam"), isExam);
 		show(element("phone-voice-lesson"), isLesson);
@@ -194,7 +209,9 @@ function mountPhoneVoice() {
 
 		if (isSpeaking) {
 			const test = currentTest();
-			start.textContent = test ? `Bắt đầu ${test.code}` : "Bắt đầu";
+			start.textContent = test
+				? (spSubMode === "coach" ? `Luyện cùng gia sư · ${test.code}` : `Thi thử 3 phần · ${test.code}`)
+				: "Bắt đầu";
 			start.disabled = !!active || !test;
 		} else {
 			start.textContent = "Bắt đầu";
@@ -287,7 +304,7 @@ function mountPhoneVoice() {
 	}
 
 	function controls(canAnswer = false, canPause = false, canRetry = false, paused = false) {
-		const isSpeaking = active instanceof SpeakingExamSession;
+		const isSpeaking = active instanceof SpeakingExamSession || active instanceof SpeakingCoachSession;
 		show(answer, !isSpeaking && canAnswer);
 		show(pause, !isSpeaking && canPause);
 		show(retry, !isSpeaking && canRetry);
@@ -312,6 +329,7 @@ function mountPhoneVoice() {
 			spStage.replaceChildren();
 			show(spStage, false);
 			lastSpRenderKey = "";
+			lastCoachRenderKey = "";
 			activeNotesTextarea = null;
 		}
 		controls();
@@ -496,6 +514,30 @@ function mountPhoneVoice() {
 						rEl.style.fontSize = "12px";
 						box.append(rEl);
 					}
+					const saveBtn = el("button", "btn btn-sm", "+ Lưu Flashcard");
+					saveBtn.type = "button";
+					saveBtn.style.justifySelf = "start";
+					saveBtn.addEventListener("click", async () => {
+						saveBtn.disabled = true;
+						saveBtn.textContent = "Đang lưu…";
+						try {
+							const res = await transport.request("/api/oral-exam/speaking-flashcard", {
+								method: "POST",
+								headers: { "Content-Type": "application/json" },
+								body: JSON.stringify({
+									deckName: `Speaking · ${view.config.deckTitle}`,
+									name: `${test.code} · Sửa câu`,
+									question: `Sửa câu nói này tự nhiên hơn: "${corr.said}"`,
+									answer: `${corr.better}${corr.reason ? `\n(${corr.reason})` : ""}`,
+								}),
+							});
+							saveBtn.textContent = res.ok ? "✓ Đã lưu thẻ" : "Lỗi lưu";
+						} catch {
+							saveBtn.disabled = false;
+							saveBtn.textContent = "+ Lưu Flashcard";
+						}
+					});
+					box.append(saveBtn);
 					cCard.append(box);
 				}
 				spStage.append(cCard);
@@ -695,6 +737,495 @@ function mountPhoneVoice() {
 		updateSpeakingTickInPlace(view);
 	}
 
+	function updateCoachTickInPlace(view: SpeakingCoachView) {
+		const clk = document.getElementById("sp-coach-clock");
+		if (clk) {
+			const item = view.items[view.itemIndex];
+			clk.textContent = item?.targetSeconds
+				? `${formatClock(view.speakElapsedSec)} / ${formatClock(item.targetSeconds.max)}`
+				: formatClock(view.speakElapsedSec);
+		}
+		const fill = document.getElementById("sp-coach-meter");
+		if (fill) fill.style.width = `${Math.max(4, Math.round(view.micLevel * 100))}%`;
+		const cap = document.getElementById("sp-coach-live-cap");
+		if (cap) {
+			cap.textContent = view.liveCaption;
+			show(cap, !!view.liveCaption);
+		}
+	}
+
+	function renderCoachView(session: SpeakingCoachSession, view: SpeakingCoachView) {
+		const structKey = [
+			view.tab,
+			view.scope,
+			view.itemIndex,
+			view.showHint ? "h1" : "h0",
+			view.drillPhase,
+			view.muted ? "m1" : "m0",
+			view.guideLoading ? "gl1" : "gl0",
+			view.guide ? "g1" : "g0",
+			view.guideError ?? "",
+			view.feedback ? `${view.feedback.verdict}:${view.feedback.heardTranscript.length}` : "f0",
+			view.feedbackError ?? "",
+			view.passedIds.length,
+			view.savedFlashcards.length,
+			view.liveStage,
+			view.liveTurns.length,
+			view.liveTurns.at(-1)?.text.length ?? 0,
+			view.liveError ?? "",
+			view.notice ?? "",
+		].join("|");
+
+		if (structKey === lastCoachRenderKey) {
+			updateCoachTickInPlace(view);
+			return;
+		}
+		lastCoachRenderKey = structKey;
+
+		spStage.replaceChildren();
+		show(spStage, true);
+		show(form, false);
+
+		const { test } = view.config;
+		const currentItem = view.items[view.itemIndex];
+
+		// Header card + navigation + 3 sub-tabs
+		const head = el("div", "sp-card");
+		const topBar = el("div", "");
+		topBar.style.display = "flex";
+		topBar.style.justifyContent = "space-between";
+		topBar.style.alignItems = "center";
+		topBar.style.gap = "6px";
+		const title = el("div", "", `Luyện nói · ${test.code}`);
+		title.style.fontWeight = "700";
+		title.style.fontSize = "15px";
+		const headBtns = el("div", "");
+		headBtns.style.display = "flex";
+		headBtns.style.gap = "5px";
+		const toMock = el("button", "btn btn-sm", "Thi thử");
+		toMock.type = "button";
+		toMock.addEventListener("click", () => {
+			stop("", true);
+			spSubMode = "mock";
+			syncForm();
+			startSpeakingTest(test);
+		});
+		const backBtn = el("button", "btn btn-sm", "12 đề");
+		backBtn.type = "button";
+		backBtn.addEventListener("click", () => stop("", true));
+		headBtns.append(toMock, backBtn);
+		topBar.append(title, headBtns);
+		head.append(topBar, el("div", "muted", test.title));
+
+		const subtabs = el("div", "sp-subtabs");
+		const tabDefs: Array<{ id: SpeakingCoachView["tab"]; label: string }> = [
+			{ id: "guide", label: "1. Khung & Từ" },
+			{ id: "drill", label: `2. Luyện (${view.passedIds.length}/${view.items.length})` },
+			{ id: "live", label: "3. Gia sư Live" },
+		];
+		for (const td of tabDefs) {
+			const b = el("button", "sp-subtab" + (view.tab === td.id ? " active" : ""), td.label);
+			b.type = "button";
+			b.addEventListener("click", () => session.setTab(td.id));
+			subtabs.append(b);
+		}
+		head.append(subtabs);
+		if (view.notice) {
+			const n = el("div", "sp-badge ok", view.notice);
+			n.style.justifySelf = "start";
+			head.append(n);
+		}
+		spStage.append(head);
+
+		// TAB 1: GUIDE
+		if (view.tab === "guide") {
+			const gCard = el("div", "sp-card");
+			const row = el("div", "");
+			row.style.display = "flex";
+			row.style.justifyContent = "space-between";
+			row.style.gap = "6px";
+			const goDrill = el("button", "btn btn-primary btn-sm", "Vào luyện từng câu →");
+			goDrill.type = "button";
+			goDrill.addEventListener("click", () => session.setTab("drill"));
+			const refreshBtn = el("button", "btn btn-sm", "Tạo lại");
+			refreshBtn.type = "button";
+			refreshBtn.disabled = view.guideLoading;
+			refreshBtn.addEventListener("click", () => void session.loadGuide(true));
+			row.append(refreshBtn, goDrill);
+			gCard.append(row);
+
+			if (view.guideLoading && !view.guide) {
+				gCard.append(el("div", "muted", `Gia sư đang soạn khung bài nói A2+/B1 + từ vựng IPA cho ${test.code}…`));
+			}
+			if (view.guideError) {
+				gCard.append(el("div", "", view.guideError));
+			}
+			if (view.guide) {
+				if (view.guide.overviewVi) gCard.append(el("div", "", view.guide.overviewVi));
+				if (view.guide.openingFrame) {
+					const b = el("div", "sp-box");
+					b.append(el("div", "muted", "Mở bài Part 2:"), el("div", "", view.guide.openingFrame));
+					const listen = el("button", "btn btn-sm", "Nghe mẫu");
+					listen.type = "button";
+					listen.style.justifySelf = "start";
+					listen.addEventListener("click", () => void session.speakSample(view.guide!.openingFrame));
+					b.append(listen);
+					gCard.append(b);
+				}
+				if (view.guide.part2Plans.length) {
+					const h = el("div", "", "Khung 4 ý Part 2");
+					h.style.fontWeight = "700";
+					gCard.append(h);
+					view.guide.part2Plans.forEach((plan, idx) => {
+						const box = el("div", "sp-box");
+						const pt = el("div", "", `Ý ${idx + 1}: ${plan.point}`);
+						pt.style.fontWeight = "600";
+						box.append(pt);
+						if (plan.frame) box.append(el("div", "", `Khung: ${plan.frame}`));
+						if (plan.sample) box.append(el("div", "muted", `VD: ${plan.sample}`));
+						if (plan.tipVi) box.append(el("div", "muted", `Mẹo: ${plan.tipVi}`));
+						const act = el("div", "phone-voice-controls");
+						act.style.padding = "0";
+						if (plan.sample) {
+							const lBtn = el("button", "btn btn-sm", "Nghe mẫu");
+							lBtn.type = "button";
+							lBtn.addEventListener("click", () => void session.speakSample(plan.sample));
+							act.append(lBtn);
+						}
+						const pBtn = el("button", "btn btn-sm", "Tập nói ý này");
+						pBtn.type = "button";
+						pBtn.addEventListener("click", () => {
+							const targetIdx = view.items.findIndex((it) => it.kind === "part2-bullet" && it.bulletIndex === idx);
+							if (targetIdx >= 0) session.selectItem(targetIdx);
+							session.setTab("drill");
+						});
+						act.append(pBtn);
+						box.append(act);
+						gCard.append(box);
+					});
+				}
+				if (view.guide.vocabulary.length) {
+					const h = el("div", "", "Từ vựng & cụm ăn điểm");
+					h.style.fontWeight = "700";
+					gCard.append(h);
+					view.guide.vocabulary.forEach((v, idx) => {
+						const box = el("div", "sp-box");
+						const phrase = el("div", "", `${v.phrase}${v.ipa ? ` ${v.ipa}` : ""}`);
+						phrase.style.fontWeight = "600";
+						box.append(phrase, el("div", "", v.meaningVi));
+						if (v.example) box.append(el("div", "muted", v.example));
+						const act = el("div", "phone-voice-controls");
+						act.style.padding = "0";
+						const lBtn = el("button", "btn btn-sm", "Nghe");
+						lBtn.type = "button";
+						lBtn.addEventListener("click", () => void session.speakSample(v.example || v.phrase));
+						const fk = `vocab:${idx}:${v.phrase}`;
+						const saved = view.savedFlashcards.includes(fk);
+						const sBtn = el("button", "btn btn-sm", saved ? "✓ Đã lưu" : "+ Thẻ");
+						sBtn.type = "button";
+						sBtn.disabled = saved;
+						sBtn.addEventListener("click", () => void session.saveToFlashcard(fk, {
+							name: `${test.code} · ${v.phrase}`,
+							question: `Nói cụm "${v.meaningVi}" bằng tiếng Anh (${test.title}):`,
+							answer: `${v.phrase}${v.ipa ? ` ${v.ipa}` : ""}${v.example ? `\nVD: ${v.example}` : ""}`,
+							statement: v.example,
+						}));
+						act.append(lBtn, sBtn);
+						box.append(act);
+						gCard.append(box);
+					});
+				}
+				if (view.guide.pronunciationWatchouts.length) {
+					const h = el("div", "", "Lưu ý phát âm hay sai");
+					h.style.fontWeight = "700";
+					gCard.append(h);
+					for (const w of view.guide.pronunciationWatchouts) gCard.append(el("div", "muted", `• ${w}`));
+				}
+			}
+			spStage.append(gCard);
+			return;
+		}
+
+		// TAB 2: STEP-BY-STEP DRILL
+		if (view.tab === "drill" && currentItem) {
+			const dCard = el("div", "sp-card");
+			const pills = el("div", "sp-pills");
+			view.items.forEach((it, idx) => {
+				const passed = view.passedIds.includes(it.id);
+				const cls = "sp-pill" + (idx === view.itemIndex ? " active" : passed ? " done" : "");
+				const lbl = `${passed ? "✓ " : ""}${idx + 1}. ${it.kind === "part2-bullet" ? `Ý ${(it.bulletIndex ?? 0) + 1}` : it.kind === "part2-full" ? "Ghép P2" : `P${it.part}`}`;
+				const b = el("button", cls, lbl);
+				b.type = "button";
+				b.addEventListener("click", () => session.selectItem(idx));
+				pills.append(b);
+			});
+			dCard.append(pills);
+
+			const lblEl = el("div", "muted", currentItem.label);
+			lblEl.style.fontSize = "12px";
+			const qEl = el("div", "", currentItem.prompt);
+			qEl.style.fontWeight = "600";
+			qEl.style.fontSize = "15px";
+			dCard.append(lblEl, qEl);
+
+			const utilRow = el("div", "phone-voice-controls");
+			utilRow.style.padding = "0";
+			const hintBtn = el("button", "btn btn-sm", view.showHint ? "Ẩn gợi ý" : "Hiện gợi ý");
+			hintBtn.type = "button";
+			hintBtn.addEventListener("click", () => session.toggleHint());
+			const listenQ = el("button", "btn btn-sm", "Nghe câu hỏi");
+			listenQ.type = "button";
+			listenQ.addEventListener("click", () => void session.speakSample(currentItem.bullet || currentItem.prompt));
+			utilRow.append(hintBtn, listenQ);
+			dCard.append(utilRow);
+
+			if (view.showHint && (currentItem.frameHint || currentItem.tipVi)) {
+				const hBox = el("div", "sp-box");
+				if (currentItem.frameHint) hBox.append(el("div", "", `Khung: ${currentItem.frameHint}`));
+				if (currentItem.tipVi) hBox.append(el("div", "muted", `Mẹo: ${currentItem.tipVi}`));
+				if (currentItem.sampleHint) {
+					hBox.append(el("div", "muted", `VD: ${currentItem.sampleHint}`));
+					const lEx = el("button", "btn btn-sm", "Nghe ví dụ");
+					lEx.type = "button";
+					lEx.style.justifySelf = "start";
+					lEx.addEventListener("click", () => void session.speakSample(currentItem.sampleHint!));
+					hBox.append(lEx);
+				}
+				dCard.append(hBox);
+			}
+
+			const statusTxt =
+				view.drillPhase === "recording" ? (view.muted ? "Mic đang tạm dừng." : "Đang thu giọng — nói tự nhiên, không cắt lời.")
+				: view.drillPhase === "analyzing" ? "Gia sư đang nghe bản ghi âm để sửa phát âm & ngữ pháp…"
+				: view.drillPhase === "feedback" ? "Xem nhận xét bên dưới rồi bấm Nói lại theo mẫu hoặc sang ý tiếp."
+				: "Chạm nút dưới để bắt đầu tập nói.";
+			dCard.append(el("div", "muted", statusTxt));
+
+			if (view.drillPhase === "recording") {
+				const clk = el("div", "sp-timer", formatClock(view.speakElapsedSec));
+				clk.id = "sp-coach-clock";
+				const meter = el("div", "sp-meter");
+				const fill = el("div", "sp-meter-fill");
+				fill.id = "sp-coach-meter";
+				fill.style.width = `${Math.max(4, Math.round(view.micLevel * 100))}%`;
+				meter.append(fill);
+				dCard.append(clk, meter);
+			}
+
+			const actRow = el("div", "phone-voice-controls");
+			if (view.drillPhase === "idle" || view.drillPhase === "feedback") {
+				const recBtn = el("button", "btn btn-primary btn-block sp-big-btn", view.drillPhase === "feedback" ? "Nói lại theo mẫu (Shadow)" : "Bắt đầu nói");
+				recBtn.type = "button";
+				recBtn.addEventListener("click", () => void session.startDrillRecording());
+				actRow.append(recBtn);
+			} else if (view.drillPhase === "recording") {
+				const subBtn = el("button", "btn btn-primary btn-block sp-big-btn", "Nói xong — Sửa ngay");
+				subBtn.type = "button";
+				subBtn.addEventListener("click", () => void session.submitDrillRecording());
+				const mBtn = el("button", "btn btn-sm", view.muted ? "Bật mic" : "Tạm dừng");
+				mBtn.type = "button";
+				mBtn.addEventListener("click", () => session.toggleMute());
+				const cBtn = el("button", "btn btn-sm", "Hủy");
+				cBtn.type = "button";
+				cBtn.addEventListener("click", () => session.cancelDrillRecording());
+				actRow.append(subBtn, mBtn, cBtn);
+			}
+			const prevB = el("button", "btn btn-sm", "← Trước");
+			prevB.type = "button";
+			prevB.disabled = view.itemIndex === 0;
+			prevB.addEventListener("click", () => session.prevItem());
+			const nextB = el("button", "btn btn-sm", "Ý tiếp →");
+			nextB.type = "button";
+			nextB.disabled = view.itemIndex + 1 >= view.items.length;
+			nextB.addEventListener("click", () => session.nextItem());
+			actRow.append(prevB, nextB);
+			dCard.append(actRow);
+			if (view.feedbackError) dCard.append(el("div", "", view.feedbackError));
+			spStage.append(dCard);
+
+			if (view.feedback) {
+				const fb = view.feedback;
+				const fCard = el("div", "sp-card");
+				const bCls = fb.verdict === "great" ? "sp-badge ok" : fb.verdict === "almost" ? "sp-badge mid" : "sp-badge bad";
+				const badge = el("div", bCls, fb.scoreLabel);
+				badge.style.justifySelf = "start";
+				fCard.append(badge);
+				if (fb.praiseVi) fCard.append(el("div", "", fb.praiseVi));
+				if (view.lastAudioUrl) {
+					const aBox = el("div", "sp-box");
+					aBox.append(el("div", "muted", `Giọng của bạn (${view.lastDurationSec ?? 0}s)${fb.heardTranscript ? ` · "${fb.heardTranscript}"` : ""}`));
+					const aEl = document.createElement("audio");
+					aEl.controls = true;
+					aEl.src = view.lastAudioUrl;
+					aBox.append(aEl);
+					fCard.append(aBox);
+				}
+				if (fb.pronunciationNotes.length) {
+					const h = el("div", "", "Phát âm & độ trôi chảy");
+					h.style.fontWeight = "700";
+					fCard.append(h);
+					for (const p of fb.pronunciationNotes) fCard.append(el("div", "", `• ${p}`));
+				}
+				if (fb.grammarFixes.length) {
+					const h = el("div", "", "Sửa câu tự nhiên hơn");
+					h.style.fontWeight = "700";
+					fCard.append(h);
+					for (const fix of fb.grammarFixes) {
+						const bx = el("div", "sp-corr");
+						bx.append(el("div", "sp-corr-said", fix.said));
+						const bet = el("div", "", fix.better);
+						bet.style.fontWeight = "600";
+						bx.append(bet);
+						if (fix.reason) bx.append(el("div", "muted", fix.reason));
+						const rBtns = el("div", "phone-voice-controls");
+						rBtns.style.padding = "0";
+						const lBtn = el("button", "btn btn-sm", "Nghe");
+						lBtn.type = "button";
+						lBtn.addEventListener("click", () => void session.speakSample(fix.better));
+						const fk = `fix:${currentItem.id}:${fix.better}`;
+						const saved = view.savedFlashcards.includes(fk);
+						const sBtn = el("button", "btn btn-sm", saved ? "✓ Đã lưu" : "+ Flashcard");
+						sBtn.type = "button";
+						sBtn.disabled = saved;
+						sBtn.addEventListener("click", () => void session.saveToFlashcard(fk, {
+							name: `${test.code} · Sửa câu`,
+							question: `Sửa câu nói này tự nhiên hơn: "${fix.said}"`,
+							answer: `${fix.better}${fix.reason ? `\n(${fix.reason})` : ""}`,
+						}));
+						rBtns.append(lBtn, sBtn);
+						bx.append(rBtns);
+						fCard.append(bx);
+					}
+				}
+				if (fb.modelSentence) {
+					const mBox = el("div", "sp-box");
+					const mh = el("div", "", "Câu mẫu để đọc nhại (Shadow):");
+					mh.style.fontWeight = "700";
+					mBox.append(mh, el("div", "", fb.modelSentence));
+					const lMod = el("button", "btn btn-sm", "Nghe mẫu đọc");
+					lMod.type = "button";
+					lMod.style.justifySelf = "start";
+					lMod.addEventListener("click", () => void session.speakSample(fb.modelSentence));
+					mBox.append(lMod);
+					fCard.append(mBox);
+				}
+				if (fb.nextStepHintVi) fCard.append(el("div", "muted", fb.nextStepHintVi));
+				spStage.append(fCard);
+			}
+			updateCoachTickInPlace(view);
+			return;
+		}
+
+		// TAB 3: BILINGUAL LIVE TUTOR
+		if (view.tab === "live") {
+			const lCard = el("div", "sp-card");
+			const intro = el("div", "muted", "Nói tiếng Anh → Gia sư Gemini 4 Live nghe thẳng âm thanh, sửa phát âm bằng tiếng Việt và đọc mẫu chậm ngay (~1s).");
+			intro.style.fontSize = "12.5px";
+			lCard.append(intro);
+			if (currentItem) {
+				const box = el("div", "sp-box");
+				box.append(el("div", "muted", currentItem.label), el("div", "", currentItem.prompt));
+				if (currentItem.frameHint) box.append(el("div", "muted", `Khung: ${currentItem.frameHint}`));
+				lCard.append(box);
+			}
+			const stLabel =
+				view.liveStage === "connecting" ? "Đang kết nối Gia sư Gemini 4 Live…"
+				: view.liveStage === "tutor-thinking" ? "Gia sư đang nghe và chuẩn bị sửa…"
+				: view.liveStage === "tutor-speaking" ? "Gia sư đang sửa & đọc mẫu…"
+				: view.liveStage === "listening" ? (view.muted ? "Mic tạm tắt." : "Đến lượt bạn nói tiếng Anh (không cắt lời).")
+				: "Chạm nút dưới để gọi Gia sư Live.";
+			lCard.append(el("div", "", stLabel));
+			if (view.liveStage === "listening") {
+				const meter = el("div", "sp-meter");
+				const fill = el("div", "sp-meter-fill");
+				fill.id = "sp-coach-meter";
+				fill.style.width = `${Math.max(4, Math.round(view.micLevel * 100))}%`;
+				meter.append(fill);
+				const cap = el("div", "muted", view.liveCaption);
+				cap.id = "sp-coach-live-cap";
+				show(cap, !!view.liveCaption);
+				lCard.append(meter, cap);
+			}
+			const row = el("div", "phone-voice-controls");
+			if (view.liveStage === "idle" || view.liveStage === "error") {
+				const go = el("button", "btn btn-primary btn-block sp-big-btn", "Bắt đầu gọi Gia sư Live");
+				go.type = "button";
+				go.addEventListener("click", () => void session.startLiveTutor());
+				row.append(go);
+			} else if (view.liveStage === "listening") {
+				const done = el("button", "btn btn-primary btn-block sp-big-btn", "Nói xong — Nghe gia sư sửa");
+				done.type = "button";
+				done.addEventListener("click", () => session.finishLiveTurn());
+				const mBtn = el("button", "btn btn-sm", view.muted ? "Bật mic" : "Tạm dừng");
+				mBtn.type = "button";
+				mBtn.addEventListener("click", () => session.toggleMute());
+				row.append(done, mBtn);
+				if (view.itemIndex + 1 < view.items.length) {
+					const nx = el("button", "btn btn-sm", "Sang ý tiếp →");
+					nx.type = "button";
+					nx.addEventListener("click", () => session.advanceLiveTutorToNextItem());
+					row.append(nx);
+				}
+			}
+			if (view.liveStage !== "idle" && view.liveStage !== "error") {
+				const stopB = el("button", "btn btn-sm", "Kết thúc gọi");
+				stopB.type = "button";
+				stopB.addEventListener("click", () => session.stopLiveTutor());
+				row.append(stopB);
+			}
+			lCard.append(row);
+			if (view.liveError) lCard.append(el("div", "", view.liveError));
+			spStage.append(lCard);
+
+			if (view.liveTurns.length) {
+				const tCard = el("div", "sp-card");
+				for (const turn of view.liveTurns) {
+					const msg = el("div", "msg " + (turn.role === "learner" ? "user" : "assistant"));
+					msg.append(el("div", "msg-role", turn.role === "learner" ? "Bạn" : "Gia sư Live"), el("div", "", turn.text));
+					tCard.append(msg);
+				}
+				spStage.append(tCard);
+			}
+			updateCoachTickInPlace(view);
+		}
+	}
+
+	function startSpeakingCoach(chosenTest?: SpeakingTestCard) {
+		const deck = currentDeck();
+		const test = chosenTest ?? currentTest();
+		if (!deck || !test || active) return;
+		if (!window.isSecureContext || typeof navigator.mediaDevices?.getUserMedia !== "function") {
+			statusText("Mở link HTTPS của Mobile Companion và cho phép dùng mic.");
+			return;
+		}
+		selectedTestId = test.id;
+		statusText("");
+		transcript.replaceChildren();
+		const [provider, ...idParts] = spModel.value.split(":");
+		const examinerModel = provider && idParts.length ? { provider, id: idParts.join(":") } : ORAL_EXAM_DEFAULT_EXAMINER;
+		liveAbort = new AbortController();
+		const session = new SpeakingCoachSession(
+			{
+				deckId: deck.id,
+				deckTitle: deck.title,
+				test,
+				rubric: deck.rubric,
+				language: deck.language,
+				speed: (spSpeed.value === "normal" ? "normal" : "slow") as SpeakingSpeed,
+				scope: (spScope.value || "part2-guided") as SpeakingCoachScope,
+				examinerModel,
+			},
+			(view) => {
+				if (active === session) renderCoachView(session, view);
+			},
+			transport,
+		);
+		active = session;
+		monitorPairing(liveAbort.signal);
+		controls();
+		session.init();
+	}
+
 	function startSpeakingTest(chosenTest?: SpeakingTestCard) {
 		const deck = currentDeck();
 		const test = chosenTest ?? currentTest();
@@ -740,13 +1271,17 @@ function mountPhoneVoice() {
 		const picked = pool[Math.floor(Math.random() * pool.length)]!;
 		selectedTestId = picked.id;
 		renderSpeakingPicker();
-		if (andStart) startSpeakingTest(picked);
+		if (andStart) {
+			if (spSubMode === "coach") startSpeakingCoach(picked);
+			else startSpeakingTest(picked);
+		}
 	}
 
 	function lessonView(view: VoiceLessonView) {
 		const labels: Record<VoiceLessonView["phase"], string> = {
 			connecting: "Đang mở mic…", "preparing-speech": "Đang chuẩn bị giọng đọc…", speaking: "Gia sư đang nói…",
-			listening: view.paused ? "Mic đang tắt." : "Đang nghe bạn trả lời.", processing: "Gia sư đang xử lý lượt trả lời…",
+			listening: view.paused ? "Mic đang tắt." : view.liveCaption ? `Đang nghe: ${view.liveCaption}` : "Đang nghe bạn trả lời (nói xong bấm Nói xong).",
+			processing: "Gia sư đang xử lý lượt trả lời…",
 			done: "Đã kết thúc.", error: view.error ?? "Đã dừng.",
 		};
 		if (view.phase === "error" || view.phase === "done") stop(labels[view.phase]);
@@ -758,6 +1293,7 @@ function mountPhoneVoice() {
 
 	function startLesson(id: string, signal: AbortSignal) {
 		const mode: VoiceLessonMode = teacher.value === "gemini" ? "gemini" : "session";
+		const language = (lessonLang.value === "en" || lessonLang.value === "bilingual" ? lessonLang.value : "vi") as VoiceLessonLanguage;
 		const frameUrl = "/api/voice-lesson/mobile?chatId=" + encodeURIComponent(id);
 		const session = new VoiceLessonSession(mode, async () => {
 			const frame = await loadFrame(id, signal);
@@ -786,7 +1322,12 @@ function mountPhoneVoice() {
 			if (!next.speech.trim() || next.key === frame.key) throw new Error("Gia sư chưa gửi lời đáp. Hãy kiểm tra phiên học trên máy tính.");
 			append("examiner", next.speech);
 			return next;
-		}, (view) => { if (active === session) lessonView(view); }, speakGeminiLive, mode === "session", transport);
+		}, (view) => { if (active === session) lessonView(view); },
+		(audio, text, sig, onSp, tr) => speakGeminiLive(audio, text, sig, onSp, tr, {
+			language: language === "vi" ? "vi" : "en",
+			speed: language === "vi" ? "normal" : "slow",
+		}),
+		mode === "session", transport, { language, manualTurn: language !== "vi" });
 		activeChat = id;
 		active = session;
 		void session.start();
@@ -828,6 +1369,8 @@ function mountPhoneVoice() {
 		void session.start();
 	}
 
+	spModeCoachBtn.addEventListener("click", () => { spSubMode = "coach"; syncForm(); });
+	spModeMockBtn.addEventListener("click", () => { spSubMode = "mock"; syncForm(); });
 	spDeckSelect.addEventListener("change", () => {
 		selectedDeckId = spDeckSelect.value;
 		const deck = currentDeck();
@@ -844,7 +1387,8 @@ function mountPhoneVoice() {
 		event.preventDefault();
 		if (active || start.disabled) return;
 		if (kind.value === "speaking") {
-			startSpeakingTest();
+			if (spSubMode === "coach") startSpeakingCoach();
+			else startSpeakingTest();
 			return;
 		}
 		if (!window.isSecureContext || typeof navigator.mediaDevices?.getUserMedia !== "function") {

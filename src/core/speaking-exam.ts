@@ -3,6 +3,66 @@ import type { EffectiveModelSpec } from "./settings-resolution.ts";
 export type SpeakingLanguage = "en" | "vi";
 export type SpeakingEngineMode = "gemini-live" | "quota-saver";
 export type SpeakingSpeed = "slow" | "normal";
+export type SpeakingCoachScope = "part2-guided" | "all" | "part1" | "part2-full" | "part3";
+
+export interface SpeakingCoachVocabItem {
+	phrase: string;
+	ipa?: string;
+	meaningVi: string;
+	example: string;
+}
+
+export interface SpeakingCoachBulletPlan {
+	point: string;
+	frame: string;
+	sample: string;
+	tipVi: string;
+}
+
+export interface SpeakingCoachPart3Tip {
+	question: string;
+	starter: string;
+	ideaVi: string;
+}
+
+export interface SpeakingCoachGuide {
+	testId: string;
+	language: SpeakingLanguage;
+	overviewVi: string;
+	openingFrame: string;
+	closingFrame: string;
+	vocabulary: SpeakingCoachVocabItem[];
+	part2Plans: SpeakingCoachBulletPlan[];
+	pronunciationWatchouts: string[];
+	part3Tips: SpeakingCoachPart3Tip[];
+	generatedAt: string;
+}
+
+export interface SpeakingCoachFeedback {
+	verdict: "great" | "almost" | "retry";
+	scoreLabel: string;
+	heardTranscript: string;
+	praiseVi: string;
+	pronunciationNotes: string[];
+	grammarFixes: SpeakingCorrection[];
+	modelSentence: string;
+	nextStepHintVi: string;
+	usedAudio: boolean;
+}
+
+export interface SpeakingCoachDrillItem {
+	id: string;
+	part: 1 | 2 | 3;
+	kind: "part1" | "part2-bullet" | "part2-full" | "part3";
+	label: string;
+	prompt: string;
+	bullet?: string;
+	bulletIndex?: number;
+	frameHint?: string;
+	sampleHint?: string;
+	tipVi?: string;
+	targetSeconds?: { min: number; max: number };
+}
 
 export interface SpeakingRubric {
 	part1Max: number;
@@ -689,4 +749,257 @@ export function formatSpeakingReportMarkdown(
 		lines.push("", `Ghi chú nháp Part 2:\n${notes.trim()}`);
 	}
 	return lines.join("\n");
+}
+
+export function normalizeSpeakingCoachGuide(
+	raw: unknown,
+	test: SpeakingTestCard,
+	language: SpeakingLanguage,
+): SpeakingCoachGuide | null {
+	if (!raw || typeof raw !== "object") return null;
+	const obj = raw as Record<string, unknown>;
+	const overviewVi = typeof obj.overviewVi === "string" ? obj.overviewVi.trim().slice(0, 1_000) : "";
+	const openingFrame = typeof obj.openingFrame === "string" ? obj.openingFrame.trim().slice(0, 300) : "";
+	const closingFrame = typeof obj.closingFrame === "string" ? obj.closingFrame.trim().slice(0, 300) : "";
+
+	const rawVocab = Array.isArray(obj.vocabulary) ? obj.vocabulary : [];
+	const vocabulary: SpeakingCoachVocabItem[] = rawVocab
+		.map((item) => {
+			if (!item || typeof item !== "object") return null;
+			const r = item as Record<string, unknown>;
+			const phrase = typeof r.phrase === "string" ? r.phrase.trim().slice(0, 160) : "";
+			const meaningVi = typeof r.meaningVi === "string" ? r.meaningVi.trim().slice(0, 200) : "";
+			const example = typeof r.example === "string" ? r.example.trim().slice(0, 260) : "";
+			const ipa = typeof r.ipa === "string" && r.ipa.trim() ? r.ipa.trim().slice(0, 80) : undefined;
+			if (!phrase || !meaningVi) return null;
+			return { phrase, ...(ipa ? { ipa } : {}), meaningVi, example };
+		})
+		.filter((v): v is SpeakingCoachVocabItem => v !== null)
+		.slice(0, 10);
+
+	const rawPlans = Array.isArray(obj.part2Plans) ? obj.part2Plans : [];
+	const part2Plans: SpeakingCoachBulletPlan[] = test.part2Bullets.map((point, idx) => {
+		const item = rawPlans[idx] as Record<string, unknown> | undefined;
+		return {
+			point: typeof item?.point === "string" && item.point.trim() ? item.point.trim().slice(0, 200) : point,
+			frame: typeof item?.frame === "string" ? item.frame.trim().slice(0, 260) : "",
+			sample: typeof item?.sample === "string" ? item.sample.trim().slice(0, 400) : "",
+			tipVi: typeof item?.tipVi === "string" ? item.tipVi.trim().slice(0, 240) : "",
+		};
+	});
+
+	const pronunciationWatchouts = (Array.isArray(obj.pronunciationWatchouts) ? obj.pronunciationWatchouts : [])
+		.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+		.map((x) => x.trim().slice(0, 240))
+		.slice(0, 6);
+
+	const rawPart3 = Array.isArray(obj.part3Tips) ? obj.part3Tips : [];
+	const part3Tips: SpeakingCoachPart3Tip[] = test.part3Questions.map((question, idx) => {
+		const item = rawPart3[idx] as Record<string, unknown> | undefined;
+		return {
+			question: typeof item?.question === "string" && item.question.trim() ? item.question.trim().slice(0, 260) : question,
+			starter: typeof item?.starter === "string" ? item.starter.trim().slice(0, 260) : "",
+			ideaVi: typeof item?.ideaVi === "string" ? item.ideaVi.trim().slice(0, 260) : "",
+		};
+	});
+
+	if (!overviewVi && !vocabulary.length && !part2Plans.some((p) => p.frame || p.sample)) {
+		return null;
+	}
+
+	return {
+		testId: test.id,
+		language,
+		overviewVi,
+		openingFrame,
+		closingFrame,
+		vocabulary,
+		part2Plans,
+		pronunciationWatchouts,
+		part3Tips,
+		generatedAt: typeof obj.generatedAt === "string" && obj.generatedAt ? obj.generatedAt : new Date().toISOString(),
+	};
+}
+
+export function normalizeSpeakingCoachFeedback(raw: unknown, usedAudio = false): SpeakingCoachFeedback | null {
+	if (!raw || typeof raw !== "object") return null;
+	const obj = raw as Record<string, unknown>;
+	const rawVerdict = obj.verdict;
+	const verdict: SpeakingCoachFeedback["verdict"] =
+		rawVerdict === "great" || rawVerdict === "almost" || rawVerdict === "retry" ? rawVerdict : "almost";
+	const defaultLabels: Record<SpeakingCoachFeedback["verdict"], string> = {
+		great: "Đạt tốt!",
+		almost: "Gần đạt — sửa nhẹ",
+		retry: "Nên nói lại 1 lần",
+	};
+	const scoreLabel =
+		typeof obj.scoreLabel === "string" && obj.scoreLabel.trim()
+			? obj.scoreLabel.trim().slice(0, 80)
+			: defaultLabels[verdict];
+	const heardTranscript = typeof obj.heardTranscript === "string" ? obj.heardTranscript.trim().slice(0, 2_000) : "";
+	const praiseVi = typeof obj.praiseVi === "string" ? obj.praiseVi.trim().slice(0, 500) : "";
+	const pronunciationNotes = (Array.isArray(obj.pronunciationNotes) ? obj.pronunciationNotes : [])
+		.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+		.map((x) => x.trim().slice(0, 280))
+		.slice(0, 6);
+	const grammarFixes: SpeakingCorrection[] = (Array.isArray(obj.grammarFixes) ? obj.grammarFixes : [])
+		.map((item) => {
+			if (!item || typeof item !== "object") return null;
+			const rec = item as Record<string, unknown>;
+			const said = typeof rec.said === "string" ? rec.said.trim().slice(0, 300) : "";
+			const better = typeof rec.better === "string" ? rec.better.trim().slice(0, 300) : "";
+			const reason = typeof rec.reason === "string" ? rec.reason.trim().slice(0, 300) : "";
+			if (!said || !better) return null;
+			return { said, better, reason };
+		})
+		.filter((x): x is SpeakingCorrection => x !== null)
+		.slice(0, 6);
+	const modelSentence = typeof obj.modelSentence === "string" ? obj.modelSentence.trim().slice(0, 1_500) : "";
+	const nextStepHintVi = typeof obj.nextStepHintVi === "string" ? obj.nextStepHintVi.trim().slice(0, 320) : "";
+
+	if (!praiseVi && !modelSentence && !grammarFixes.length && !pronunciationNotes.length) {
+		return null;
+	}
+
+	return {
+		verdict,
+		scoreLabel,
+		heardTranscript,
+		praiseVi,
+		pronunciationNotes,
+		grammarFixes,
+		modelSentence,
+		nextStepHintVi,
+		usedAudio,
+	};
+}
+
+export function buildSpeakingCoachDrills(
+	test: SpeakingTestCard,
+	scope: SpeakingCoachScope,
+	language: SpeakingLanguage,
+	guide?: SpeakingCoachGuide | null,
+): SpeakingCoachDrillItem[] {
+	const items: SpeakingCoachDrillItem[] = [];
+	const isEn = language === "en";
+
+	const pushPart1 = () => {
+		test.part1Questions.forEach((q, idx) => {
+			items.push({
+				id: `p1-${idx}`,
+				part: 1,
+				kind: "part1",
+				label: `Part 1 · Câu ${idx + 1}/${test.part1Questions.length}`,
+				prompt: q,
+				frameHint: isEn ? "Trả lời 2–3 câu ngắn: trả lời trực tiếp + 1 chi tiết hoặc lý do (because...)." : "Trả lời trực tiếp trong 2–3 câu rõ ý.",
+				targetSeconds: { min: 10, max: 30 },
+			});
+		});
+	};
+
+	const pushPart2Bullets = () => {
+		test.part2Bullets.forEach((bullet, idx) => {
+			const plan = guide?.part2Plans[idx];
+			items.push({
+				id: `p2-b-${idx}`,
+				part: 2,
+				kind: "part2-bullet",
+				label: `Part 2 · Luyện ý ${idx + 1}/${test.part2Bullets.length}`,
+				prompt: isEn
+					? `Practice speaking 2–3 sentences about: "${bullet}" (Topic: ${test.title})`
+					: `Tập nói 2–3 câu cho ý: "${bullet}" (${test.title})`,
+				bullet,
+				bulletIndex: idx,
+				frameHint: plan?.frame || (idx === 0 ? guide?.openingFrame : undefined),
+				sampleHint: plan?.sample || undefined,
+				tipVi: plan?.tipVi || undefined,
+				targetSeconds: { min: 12, max: 35 },
+			});
+		});
+	};
+
+	const pushPart2Full = () => {
+		const combinedFrame = [
+			guide?.openingFrame,
+			...(guide?.part2Plans.map((p, i) => `${i + 1}) ${p.frame}`).filter((s) => s.length > 3) ?? []),
+			guide?.closingFrame,
+		]
+			.filter(Boolean)
+			.join("\n");
+		const combinedSample = guide?.part2Plans.map((p) => p.sample).filter(Boolean).join(" ");
+		items.push({
+			id: "p2-full",
+			part: 2,
+			kind: "part2-full",
+			label: `Part 2 · Ghép toàn bài (${Math.round(test.part2MinSpeakSeconds / 60)}–${Math.round(test.part2MaxSpeakSeconds / 60)} phút)`,
+			prompt: test.part2Prompt,
+			frameHint: combinedFrame || undefined,
+			sampleHint: combinedSample || undefined,
+			tipVi: "Ghép mượt cả 4 ý vừa luyện, chú ý nối câu (First, Also, Besides, Finally) và nói đủ 1–2 phút.",
+			targetSeconds: { min: test.part2MinSpeakSeconds, max: test.part2MaxSpeakSeconds },
+		});
+	};
+
+	const pushPart3 = () => {
+		test.part3Questions.forEach((q, idx) => {
+			const tip = guide?.part3Tips[idx];
+			items.push({
+				id: `p3-${idx}`,
+				part: 3,
+				kind: "part3",
+				label: `Part 3 · Câu hỏi phụ ${idx + 1}/${test.part3Questions.length}`,
+				prompt: q,
+				frameHint: tip?.starter || (isEn ? "Nêu quan điểm + 1 lý do hoặc ví dụ ngắn (2–3 câu)." : undefined),
+				tipVi: tip?.ideaVi || undefined,
+				targetSeconds: { min: 15, max: 40 },
+			});
+		});
+	};
+
+	switch (scope) {
+		case "part1":
+			pushPart1();
+			break;
+		case "part2-guided":
+			pushPart2Bullets();
+			pushPart2Full();
+			break;
+		case "part2-full":
+			pushPart2Full();
+			break;
+		case "part3":
+			pushPart3();
+			break;
+		case "all":
+			pushPart1();
+			pushPart2Bullets();
+			pushPart2Full();
+			pushPart3();
+			break;
+	}
+
+	return items;
+}
+
+export function buildSpeakingLiveCoachTurnPrompt(
+	test: SpeakingTestCard,
+	language: SpeakingLanguage,
+	speed: SpeakingSpeed,
+	activeItem?: SpeakingCoachDrillItem,
+	isOpening = false,
+): string {
+	const pace = speed === "slow" ? "nói tiếng Anh chậm rãi, tách rõ âm cuối cho người học A2" : "nói tiếng Anh rõ ràng, tự nhiên";
+	const focus = activeItem
+		? `Nội dung đang luyện: [${activeItem.label}] ${activeItem.prompt}${activeItem.bullet ? ` (Ý chính: ${activeItem.bullet})` : ""}.`
+		: `Chủ đề: ${test.code} — ${test.title}. Part 2: ${test.part2Prompt} (${test.part2Bullets.join("; ")}).`;
+	if (language === "vi") {
+		if (isOpening) {
+			return `Bạn là gia sư luyện nói thân thiện. ${focus} Hãy chào ngắn gọn 1 câu, gợi ý 1 khung câu ngắn rồi mời học viên tập nói ngay.`;
+		}
+		return `Bạn là gia sư luyện nói. Nghe phần học viên vừa nói trong audio (${focus}): khen ngắn 1 điểm đúng, sửa tối đa 2 điểm chưa rõ/chưa mạch lạc, đọc mẫu 1–2 câu chuẩn, rồi mời học viên nói lại hoặc sang ý tiếp theo. Trả lời thật ngắn gọn trong 15–20 giây.`;
+	}
+	if (isOpening) {
+		return `Bạn là gia sư luyện nói tiếng Anh song ngữ Việt-Anh cho sinh viên A2. ${focus} Hãy chào 1 câu bằng tiếng Việt, đọc mẫu câu hỏi bằng tiếng Anh (${pace}), gợi ý cực ngắn 1 mẫu mở đầu tiếng Anh, rồi mời học viên nói thử. Toàn bộ trong 10–15 giây.`;
+	}
+	return `Bạn là gia sư luyện nói tiếng Anh song ngữ Việt-Anh (${pace}). Học viên vừa tập nói cho mục: ${focus}. Hãy phản hồi thật ngắn gọn (tối đa 20 giây): 1) Khen 1 điểm tốt bằng tiếng Việt; 2) Chỉ 1–2 lỗi phát âm nghe thấy trong audio (âm cuối -s/-ed/-t, trọng âm) hoặc lỗi ngữ pháp bằng tiếng Việt; 3) Đọc mẫu 1–2 câu tiếng Anh tự nhiên mức A2+/B1 thật rõ để học viên nhại theo (shadow) và hỏi học viên có muốn nói lại không.`;
 }

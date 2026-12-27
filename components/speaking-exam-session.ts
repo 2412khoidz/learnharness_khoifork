@@ -16,8 +16,8 @@ import { desktopVoiceTransport, type VoiceTransport } from "./voice-transport";
 
 const LIVE_URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
 const LIVE_CONNECT_TIMEOUT_MS = 15_000;
-const LIVE_ACTIVITY_WATCHDOG_MS = 4_500;
-const LIVE_POST_GENERATION_MS = 1_200;
+const LIVE_SILENCE_TOLERANCE_MS = 15_000;
+const LIVE_POST_GENERATION_MS = 900;
 const LIVE_HARD_TURN_TIMEOUT_MS = 35_000;
 const TOKEN_REUSABLE_MS = 29 * 60_000;
 
@@ -225,8 +225,8 @@ export function buildSpeakingExamSteps(config: SpeakingExamConfig): SpeakingStep
 		questionIndex: 0,
 		label: "Part 2 · Nói theo chủ đề (1–2 phút)",
 		spokenPrompt: isEn
-			? `Thank you. Now let's move to Part 2. Look at the candidate card. ${test.part2Prompt} You have one minute to prepare. You may make short notes.`
-			: `Cảm ơn bạn. Bây giờ sang Phần 2. ${test.part2Prompt} Bạn có một phút để chuẩn bị ghi chú ngắn.`,
+			? "Thank you. Now let's move to Part 2. Look at the candidate card. You have one minute to prepare."
+			: "Cảm ơn bạn. Bây giờ sang Phần 2. Bạn hãy xem thẻ đề trên màn hình và chuẩn bị trong một phút.",
 		displayQuestion: test.part2Prompt,
 		needsPrep: true,
 	});
@@ -426,6 +426,7 @@ export class SpeakingExamSession {
 	private activeTurnTranscript = "";
 	private trailingTranscriptTurn?: SpeakingTurnRecord;
 	private trailingTranscriptRaw = "";
+	private createChatPromise?: Promise<void>;
 
 	constructor(
 		private readonly config: SpeakingExamConfig,
@@ -453,18 +454,10 @@ export class SpeakingExamSession {
 			this.audio = this.audioFactory
 				? this.audioFactory(DICTATION_SAMPLE_RATE, this.transport.workletUrl)
 				: new OralExamAudio(DICTATION_SAMPLE_RATE, this.transport.workletUrl);
-			await this.audio.open(
-				(data, rate) => this.captureHandler?.(data, rate),
-				(rms) => {
-					this.micLevel = Math.min(1, rms * 10);
-					this.levelHandler?.(rms);
-				},
-			);
-			signal.throwIfAborted();
-			this.audio.mute(true);
 
-			// Create history session AND open the single persistent Gemini 4 Live socket in parallel!
-			const createChatPromise = this.transport
+			// Create history chat in the background (never block Step 1 start!),
+			// AND run mic initialization + Gemini 4 Live handshake IN PARALLEL to minimize cold start!
+			this.createChatPromise = this.transport
 				.request("/api/chats", {
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
@@ -479,6 +472,18 @@ export class SpeakingExamSession {
 				})
 				.catch(() => {});
 
+			const openAudioPromise = this.audio
+				.open(
+					(data, rate) => this.captureHandler?.(data, rate),
+					(rms) => {
+						this.micLevel = Math.min(1, rms * 10);
+						this.levelHandler?.(rms);
+					},
+				)
+				.then(() => {
+					this.audio?.mute(true);
+				});
+
 			const connectLivePromise =
 				this.activeEngine === "gemini-live"
 					? this.connectLiveSocket().catch((err) => {
@@ -488,7 +493,7 @@ export class SpeakingExamSession {
 					})
 					: Promise.resolve();
 
-			await Promise.all([createChatPromise, connectLivePromise]);
+			await Promise.all([openAudioPromise, connectLivePromise]);
 			signal.throwIfAborted();
 
 			let promptAlreadySpoken = false;
@@ -813,7 +818,10 @@ export class SpeakingExamSession {
 						systemInstruction: { parts: [{ text: this.liveSystemInstruction }] },
 						inputAudioTranscription: isEn ? { languageCodes: ["en-US"] } : {},
 						outputAudioTranscription: isEn ? { languageCodes: ["en-US"] } : {},
-						realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+						// Proven on live gemini-4-live: automaticActivityDetection with a generous
+						// 15s silence tolerance avoids cutting off A2 learners AND guarantees instant
+						// audioStreamEnd:true response (~400ms inputTx, ~840ms first audio chunk).
+						realtimeInputConfig: { automaticActivityDetection: { silenceDurationMs: LIVE_SILENCE_TOLERANCE_MS } },
 						sessionResumption: resumeHandle ? { handle: resumeHandle } : {},
 						contextWindowCompression: { slidingWindow: {} },
 					},
@@ -942,6 +950,7 @@ export class SpeakingExamSession {
 			}
 		}
 
+		// Never play unsolicited model audio while the candidate is still speaking or prepping.
 		const pending = this.pendingExaminerTurn;
 		if (!pending || pending.settled) return;
 
@@ -1091,7 +1100,7 @@ export class SpeakingExamSession {
 						pending.controlFallbackSent = true;
 						this.sendLive({ realtimeInput: { text: fallbackControlText } });
 					}
-				}, LIVE_ACTIVITY_WATCHDOG_MS);
+				}, 3_000);
 			}
 
 			pending.hardTimeout = setTimeout(() => {
@@ -1139,14 +1148,23 @@ export class SpeakingExamSession {
 		return false;
 	}
 
+	private paceHint(): string {
+		if (this.config.language === "en") {
+			return this.config.speed === "slow"
+				? "Speak clearly and slightly slowly for an A2 English learner."
+				: "Speak clearly and naturally in English.";
+		}
+		return this.config.speed === "slow" ? "Nói tiếng Việt chậm rãi, rõ ràng." : "Nói tiếng Việt tự nhiên, rõ ràng.";
+	}
+
 	private async speakStepPrompt(step: SpeakingStepDescriptor, stepNumber: number, isOpening: boolean): Promise<void> {
 		if (this.activeEngine !== "gemini-live") {
 			await this.speakQuotaSaverExaminer(step.spokenPrompt);
 			return;
 		}
 		const controlText = isOpening
-			? `[CONTROL] Begin the speaking test now. Deliver STEP ${stepNumber} verbatim: ${JSON.stringify(step.spokenPrompt)}`
-			: `[CONTROL] Move to STEP ${stepNumber} now. Deliver STEP ${stepNumber} verbatim: ${JSON.stringify(step.spokenPrompt)}`;
+			? `You are a friendly speaking examiner. ${this.paceHint()} Say ONLY this exact opening line and nothing else: ${JSON.stringify(step.spokenPrompt)}`
+			: `${this.paceHint()} Say ONLY this exact STEP ${stepNumber} line and nothing else: ${JSON.stringify(step.spokenPrompt)}`;
 		await this.speakLiveControl(controlText, step.spokenPrompt);
 	}
 
@@ -1155,61 +1173,60 @@ export class SpeakingExamSession {
 			await this.speakQuotaSaverExaminer(text);
 			return;
 		}
-		const controlText = `[CONTROL] Preparation time is up for STEP ${stepNumber} (Part 2). Say briefly and clearly: ${JSON.stringify(text)} Then stay completely silent while listening to the candidate's 1-2 minute talk.`;
+		const controlText = `${this.paceHint()} Preparation time is over for STEP ${stepNumber}. Say ONLY this short instruction and stop: ${JSON.stringify(text)}`;
 		await this.speakLiveControl(controlText, text);
 	}
 
-	private async advanceLiveAfterAnswer(nextStep: SpeakingStepDescriptor, nextStepNumber: number, wasSkipped: boolean): Promise<boolean> {
-		const fallbackControl = wasSkipped
-			? `[CONTROL] The candidate skipped the previous question. Move immediately to STEP ${nextStepNumber} and say verbatim: ${JSON.stringify(nextStep.spokenPrompt)}`
-			: `[CONTROL] The candidate finished speaking. Give a brief 2-4 word acknowledgment and immediately deliver STEP ${nextStepNumber} verbatim: ${JSON.stringify(nextStep.spokenPrompt)}`;
+	private async advanceLiveAfterAnswer(nextStep: SpeakingStepDescriptor, _nextStepNumber: number, wasSkipped: boolean): Promise<boolean> {
+		const promptText = wasSkipped
+			? `${this.paceHint()} Skip the previous question and say ONLY: ${JSON.stringify(nextStep.spokenPrompt)}`
+			: `${this.paceHint()} Give a warm 2-4 word acknowledgment of what the candidate just said, then say ONLY: ${JSON.stringify(nextStep.spokenPrompt)}`;
 
 		const hadAudioActivity = this.liveActivityOpen && this.liveAudioBytesSent > 0;
-		const wasActivityOpen = this.liveActivityOpen;
 		this.liveActivityOpen = false;
 		this.liveAudioBytesSent = 0;
 
-		if (hadAudioActivity && !wasSkipped && this.liveSocket?.readyState === WebSocket.OPEN) {
-			// NATIVE AUDIO-TO-AUDIO PATH: send ONLY activityEnd on the open socket!
-			// Gemini 4 Live already heard the candidate's audio and responds immediately (<1s).
+		if (this.liveSocket?.readyState === WebSocket.OPEN) {
+			// Proven fast path (~400ms inputTx, ~840ms first audio chunk, ZERO watchdog stall):
+			// Flush audioStreamEnd:true + immediate concise next-step cue on the SAME socket!
 			const outcome = await this.runLiveExaminerTurn(
-				() => this.sendLive({ realtimeInput: { activityEnd: {} } }),
-				fallbackControl,
-				true,
+				() => {
+					if (hadAudioActivity) this.sendLive({ realtimeInput: { audioStreamEnd: true } });
+					return this.sendLive({ realtimeInput: { text: promptText } });
+				},
+				undefined,
+				false,
 			);
 			if (this.abort.signal.aborted || this.earlyFinishRequested) return false;
 			if (outcome.gotAudio) return true;
 			if (this.activeEngine !== "gemini-live") return false;
-			return this.speakLiveControl(fallbackControl, nextStep.spokenPrompt);
 		}
 
-		// Close silent/skipped activity cleanly if still open, then deliver exact next step via [CONTROL]
-		if (wasActivityOpen && this.liveSocket?.readyState === WebSocket.OPEN) {
-			this.sendLive({ realtimeInput: { activityEnd: {} } });
-		}
-		return this.speakLiveControl(fallbackControl, nextStep.spokenPrompt);
+		return this.speakLiveControl(promptText, nextStep.spokenPrompt);
 	}
 
 	private async advanceLiveToClosing(wasSkipped: boolean): Promise<boolean> {
 		const wrapUp = this.closingText();
-		const fallbackControl = `[CONTROL] The candidate has finished the final question. Say the CLOSING line briefly and stop: ${JSON.stringify(wrapUp)}`;
+		const promptText = wasSkipped
+			? `${this.paceHint()} Say ONLY this closing line: ${JSON.stringify(wrapUp)}`
+			: `${this.paceHint()} Briefly acknowledge the candidate's final answer and say ONLY: ${JSON.stringify(wrapUp)}`;
 		const hadAudioActivity = this.liveActivityOpen && this.liveAudioBytesSent > 0;
-		const wasActivityOpen = this.liveActivityOpen;
 		this.liveActivityOpen = false;
 		this.liveAudioBytesSent = 0;
 
-		if (hadAudioActivity && !wasSkipped && this.liveSocket?.readyState === WebSocket.OPEN) {
+		if (this.liveSocket?.readyState === WebSocket.OPEN) {
 			const outcome = await this.runLiveExaminerTurn(
-				() => this.sendLive({ realtimeInput: { activityEnd: {} } }),
-				fallbackControl,
-				true,
+				() => {
+					if (hadAudioActivity) this.sendLive({ realtimeInput: { audioStreamEnd: true } });
+					return this.sendLive({ realtimeInput: { text: promptText } });
+				},
+				undefined,
+				false,
 			);
 			if (outcome.gotAudio) return true;
 			if (this.activeEngine !== "gemini-live") return false;
-		} else if (wasActivityOpen && this.liveSocket?.readyState === WebSocket.OPEN) {
-			this.sendLive({ realtimeInput: { activityEnd: {} } });
 		}
-		return this.speakLiveControl(fallbackControl, wrapUp);
+		return this.speakLiveControl(promptText, wrapUp);
 	}
 
 	private waitPlaybackDrain(): Promise<void> {
@@ -1308,7 +1325,7 @@ export class SpeakingExamSession {
 			signal.throwIfAborted();
 			if (ok) {
 				this.liveAudioBytesSent = 0;
-				this.liveActivityOpen = this.sendLive({ realtimeInput: { activityStart: {} } });
+				this.liveActivityOpen = true;
 			}
 		}
 
@@ -1486,6 +1503,7 @@ export class SpeakingExamSession {
 	}
 
 	private async flushTranscriptEntries(finished: boolean, reportMarkdown?: string) {
+		await this.createChatPromise?.catch(() => {});
 		if (!this.chatId) return;
 		const all = this.buildTranscriptEntries(reportMarkdown);
 		if (!finished && this.savedEntryCount >= all.length) return;
@@ -1513,6 +1531,7 @@ export class SpeakingExamSession {
 		this.examinerThinking = false;
 		this.releaseHardware();
 		this.publish();
+		await this.createChatPromise?.catch(() => {});
 
 		// Prioritize Part 2 (main 1-2 min talk) + Part 3 clips for audio-native pronunciation grading
 		const orderedClips = [

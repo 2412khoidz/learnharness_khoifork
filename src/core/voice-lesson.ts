@@ -7,6 +7,7 @@ export const VOICE_TRANSCRIBE_MODEL = "gemini-transcribe-live-1";
 export const VOICE_TTS_MODEL = "gemini-3.8-flash-lite-tts";
 export const VOICE_SPEECH_LIMIT = 1_600;
 export type VoiceLessonMode = "session" | "gemini";
+export type VoiceLessonLanguage = "vi" | "en" | "bilingual";
 
 type LessonQuestion = {
 	text: string;

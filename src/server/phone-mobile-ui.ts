@@ -272,6 +272,18 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
   .sp-badge.ok { border-color:#16a34a66; color:#15803d; background:#16a34a14; }
   .sp-badge.mid { border-color:#d9770666; color:#b45309; background:#d9770614; }
   .sp-card { border:1px solid var(--border); border-radius:12px; background:var(--card); padding:12px; display:grid; gap:8px; margin-top:8px; }
+  .sp-mode-switch { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+  .sp-mode-btn { border:1px solid var(--border); background:var(--card); color:var(--fg); border-radius:10px; padding:9px 8px; font-size:13px; font-weight:600; cursor:pointer; text-align:center; }
+  .sp-mode-btn.active { border-color:var(--accent); background:var(--bg); box-shadow:0 0 0 1px var(--accent); color:var(--accent); }
+  .sp-subtabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; margin-top:8px; }
+  .sp-subtab { border:1px solid var(--border); background:var(--bg); color:var(--muted); border-radius:9px; padding:7px 4px; font-size:12px; font-weight:600; cursor:pointer; text-align:center; }
+  .sp-subtab.active { border-color:var(--accent); color:var(--fg); background:var(--card); }
+  .sp-pills { display:flex; flex-wrap:wrap; gap:5px; }
+  .sp-pill { border:1px solid var(--border); background:var(--bg); color:var(--muted); border-radius:999px; padding:4px 9px; font-size:11.5px; font-weight:600; cursor:pointer; }
+  .sp-pill.active { border-color:var(--accent); background:var(--primary); color:var(--primary-fg); }
+  .sp-pill.done { border-color:var(--success); color:var(--success); }
+  .sp-box { border:1px solid var(--border); border-radius:10px; background:var(--bg); padding:10px; display:grid; gap:5px; font-size:13px; }
+  .sp-badge.bad { border-color:var(--error); color:var(--error); }
   .sp-parts { display:flex; gap:6px; font-size:12px; font-family:ui-monospace,monospace; }
   .sp-part { padding:2px 8px; border-radius:999px; border:1px solid var(--border); color:var(--muted); }
   .sp-part.cur { border-color:var(--accent); color:var(--accent); font-weight:600; }
@@ -712,32 +724,48 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
       <form class="phone-voice-form" id="phone-voice-form">
         <label for="phone-voice-mode">Chế độ</label>
         <select class="field" id="phone-voice-mode">
-          <option value="speaking">Thi nói theo đề (English / Speaking)</option>
-          <option value="lesson">Học bằng giọng nói</option>
+          <option value="speaking">Luyện nói & Thi nói theo đề (Speaking)</option>
+          <option value="lesson">Học bằng giọng nói (trong phiên chat)</option>
           <option value="exam">Ôn vấn đáp tự do</option>
         </select>
         <div id="phone-voice-speaking" class="phone-voice-form">
+          <div class="sp-mode-switch" role="tablist" aria-label="Chế độ Speaking">
+            <button type="button" class="sp-mode-btn active" id="phone-sp-mode-coach" data-sp-mode="coach">Luyện cùng gia sư</button>
+            <button type="button" class="sp-mode-btn" id="phone-sp-mode-mock" data-sp-mode="mock">Thi thử 3 phần</button>
+          </div>
           <div style="display:flex;gap:6px;align-items:center">
             <select class="field" id="phone-sp-deck" style="flex:1"></select>
             <button type="button" class="btn btn-sm" id="phone-sp-random">Bốc đề</button>
           </div>
           <p class="muted" id="phone-sp-summary" style="font-size:12px;margin:0"></p>
           <div class="sp-grid" id="phone-sp-grid"></div>
-          <label for="phone-sp-engine">Chế độ giọng nói</label>
-          <select class="field" id="phone-sp-engine">
-            <option value="gemini-live">Gemini 4 Live (Thi thử chuẩn)</option>
-            <option value="quota-saver">Tiết kiệm quota (STT + Giọng máy)</option>
-          </select>
-          <label for="phone-sp-speed">Tốc độ giám khảo</label>
+          <div id="phone-sp-coach-opts" class="phone-voice-form">
+            <label for="phone-sp-scope">Phạm vi luyện tập</label>
+            <select class="field" id="phone-sp-scope">
+              <option value="part2-guided">Part 2 tách 4 ý nhỏ → ghép bài (Khuyên dùng)</option>
+              <option value="all">Luyện đủ 3 phần (Part 1 + 2 + 3)</option>
+              <option value="part1">Chỉ Part 1 (3 câu cá nhân)</option>
+              <option value="part2-full">Chỉ Part 2 trọn bài (1–2 phút)</option>
+              <option value="part3">Chỉ Part 3 (3 câu hỏi phụ)</option>
+            </select>
+          </div>
+          <div id="phone-sp-mock-opts" class="phone-voice-form hidden">
+            <label for="phone-sp-engine">Chế độ giọng nói</label>
+            <select class="field" id="phone-sp-engine">
+              <option value="gemini-live">Gemini 4 Live (Thi thử chuẩn)</option>
+              <option value="quota-saver">Tiết kiệm quota (STT + Giọng máy)</option>
+            </select>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px">
+              <input type="checkbox" id="phone-sp-subtitles"> Hiện sẵn chữ câu hỏi giám khảo
+            </label>
+          </div>
+          <label for="phone-sp-speed">Tốc độ nói mẫu / giám khảo</label>
           <select class="field" id="phone-sp-speed">
             <option value="slow">Chậm rõ (A2)</option>
             <option value="normal">Tự nhiên</option>
           </select>
-          <label for="phone-sp-model">Model chấm điểm</label>
+          <label for="phone-sp-model">Model gia sư & chấm điểm</label>
           <select class="field" id="phone-sp-model"><option value="">Mặc định (Gemini chấm kèm âm thanh)</option></select>
-          <label style="display:flex;align-items:center;gap:8px;font-size:13px">
-            <input type="checkbox" id="phone-sp-subtitles"> Hiện sẵn chữ câu hỏi giám khảo
-          </label>
         </div>
         <div id="phone-voice-source-wrap" class="phone-voice-form hidden">
           <label for="phone-voice-source">Phiên học</label>
@@ -746,8 +774,14 @@ export function buildMobileHtml(uploadEndpoint: string, options?: BuildMobileHtm
         <div id="phone-voice-lesson" class="phone-voice-form hidden">
           <label for="phone-voice-teacher">Model dạy học</label>
           <select class="field" id="phone-voice-teacher">
+            <option value="gemini">Gemini 4 Live trực tiếp (nhanh ~1s)</option>
             <option value="session">Model của phiên + giọng Gemini</option>
-            <option value="gemini">Gemini 4 Live trực tiếp</option>
+          </select>
+          <label for="phone-voice-lesson-lang">Ngôn ngữ & kiểu luyện</label>
+          <select class="field" id="phone-voice-lesson-lang">
+            <option value="bilingual">Luyện nói tiếng Anh (Gia sư sửa bằng tiếng Việt)</option>
+            <option value="vi">Tiếng Việt (học bài / giảng lý thuyết)</option>
+            <option value="en">100% English conversation</option>
           </select>
         </div>
         <div id="phone-voice-exam" class="phone-voice-form hidden">
