@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { MicIcon, MicOffIcon, PhoneOffIcon } from "lucide-react";
+import { HistoryIcon, MicIcon, MicOffIcon, PhoneOffIcon } from "lucide-react";
 import { Conversation, ConversationContent } from "@/components/ai-elements/conversation";
 import { useSettingsDialog } from "@/components/settings/settings-dialog-context";
 import { useModelCatalog } from "@/components/model-catalog";
@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ORAL_EXAM_DEFAULT_EXAMINER, ORAL_EXAM_MAX_TOPIC, resolveConversationSpec, resolveSlot, type ChatListItem, type OralExamBankOrder, type OralExamEntry, type OralExamRecord, type OralExamSetup, type OralExamUsage } from "@/src/core";
 import { OralExamBank } from "./oral-exam-bank";
+import { OralExamHistoryList, useOralExamHistory } from "./oral-exam-history-list";
 import { OralExamSession, type OralExamView } from "./oral-exam-session";
 import { SpeakingExamPanel } from "./speaking-exam-panel";
 
@@ -89,6 +90,8 @@ export function OralExam({ initialSource = "" }: { initialSource?: string }) {
 	const [preparing, setPreparing] = useState(false);
 	const [formError, setFormError] = useState<string>();
 	const [bankMode, setBankMode] = useState(false);
+	const [showHistory, setShowHistory] = useState(false);
+	const { items: historyItems, loading: historyLoading, reload: reloadHistory, remove: removeHistoryItem } = useOralExamHistory();
 	const session = useRef<OralExamSession | OralExamBank | null>(null);
 	const preparation = useRef<AbortController | null>(null);
 	const { open } = useSettingsDialog();
@@ -160,6 +163,7 @@ export function OralExam({ initialSource = "" }: { initialSource?: string }) {
 		session.current = null;
 		setExaminerChoice("");
 		setView(undefined);
+		void reloadHistory();
 	}
 
 	if (panelMode === "speaking" && !view) {
@@ -170,15 +174,37 @@ export function OralExam({ initialSource = "" }: { initialSource?: string }) {
 		return (
 			<section lang="vi" className="flex h-full min-h-0 flex-col">
 				<TopBar>
-					<div className="flex items-center gap-2">
-						<span className="text-sm font-semibold">Ôn vấn đáp tự do</span>
-						<Button type="button" size="sm" variant="outline" onClick={() => setPanelMode("speaking")}>
-							Thi nói theo đề (Speaking)
+					<div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+						<div className="flex items-center gap-2">
+							<span className="text-sm font-semibold">Ôn vấn đáp tự do</span>
+							<Button type="button" size="sm" variant="outline" onClick={() => setPanelMode("speaking")}>
+								Thi nói & Luyện nói (Speaking)
+							</Button>
+						</div>
+						<Button
+							type="button"
+							size="sm"
+							variant={showHistory ? "secondary" : "ghost"}
+							onClick={() => {
+								setShowHistory((v) => !v);
+								void reloadHistory();
+							}}
+						>
+							<HistoryIcon className="size-3.5" /> Lịch sử thi ({historyItems.length})
 						</Button>
 					</div>
 				</TopBar>
-				<div className="flex flex-1 flex-col justify-center overflow-y-auto px-4 py-8">
-					<div className="mx-auto w-full max-w-xl">
+				<div className="flex flex-1 flex-col overflow-y-auto px-4 py-8">
+					<div className="mx-auto w-full max-w-xl space-y-4">
+						{showHistory && (
+							<OralExamHistoryList
+								items={historyItems}
+								loading={historyLoading}
+								onDelete={removeHistoryItem}
+								onClose={() => setShowHistory(false)}
+							/>
+						)}
+						<div>
 						<h1 className="text-3xl font-semibold tracking-tight">Ôn vấn đáp</h1>
 						<p className="mt-2 text-muted-foreground">Gemini sẽ hỏi từng câu bằng tiếng Việt hoặc tiếng Anh. Bạn có thể trả lời và ngắt lời bằng giọng nói.</p>
 						<form className="mt-6 space-y-3" onSubmit={event => { event.preventDefault(); void start(); }}>
@@ -227,6 +253,7 @@ export function OralExam({ initialSource = "" }: { initialSource?: string }) {
 						<div className="mt-4 text-sm text-muted-foreground">
 							Dùng API key của project Google AI Studio Free Tier. Âm thanh mic được gửi tới Google khi phiên hoạt động.
 							<button type="button" className="ml-1 underline underline-offset-4 hover:text-foreground" onClick={openGoogle}>Cài đặt Google</button>
+						</div>
 						</div>
 					</div>
 				</div>

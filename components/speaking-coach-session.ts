@@ -900,6 +900,14 @@ export class SpeakingCoachSession {
 		for (const part of content.modelTurn?.parts ?? []) {
 			if (part.inlineData?.mimeType?.startsWith("audio/pcm") && part.inlineData.data) {
 				this.audio?.play(part.inlineData.data);
+				clearTimeout(this.liveTurnTimeout);
+				this.liveTurnTimeout = setTimeout(() => {
+					if (this.liveStage === "tutor-speaking") {
+						const rem = this.audio?.remainingPlaybackMs() ?? 0;
+						clearTimeout(this.livePlaybackTimer);
+						this.livePlaybackTimer = setTimeout(() => this.enterLiveListening(), rem > 0 ? rem + 60 : 0);
+					}
+				}, 20_000);
 				if (this.liveStage !== "tutor-speaking") {
 					this.liveStage = "tutor-speaking";
 					this.publish();

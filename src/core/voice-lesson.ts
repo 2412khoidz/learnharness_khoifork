@@ -73,7 +73,7 @@ export function voiceLessonInput(messages: readonly LhMessage[], text: string): 
 		throw new Error("Mình chưa nhận ra phương án. Hãy nói “phương án A”, hoặc đọc tên phương án.");
 	}
 	const problem = activeProblemOf(messages);
-	if (problem?.pluginProblem) throw new Error("Bài tập mở rộng cần thao tác trong phiên học.");
+	if (problem?.pluginProblem) return { type: "text", text };
 	const occurrence = activeProblemOccurrenceOf(messages);
 	if (occurrence) return { type: "thinking", problemCallId: occurrence.toolCallId, occurrence, text };
 	return { type: "text", text };

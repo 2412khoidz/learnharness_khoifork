@@ -37,6 +37,8 @@ import {
 	saveSpeakingDeck,
 	saveSpeakingFlashcard,
 } from "../src/server/speaking-decks.ts";
+import { voiceLessonInput } from "../src/core/voice-lesson.ts";
+import type { LhMessage } from "../src/core/native-messages.ts";
 import { dispatchPhoneVoice } from "../src/server/phone-voice.ts";
 
 function makeTempDir(): string {
@@ -745,5 +747,37 @@ describe("Guided Speaking Coach (Direction 1) guides, drills, flashcards, and se
 		} finally {
 			coach.dispose();
 		}
+	});
+
+	it("allows voiceLessonInput to post a regular chat message even when a plugin problem (e.g. Listening) is open", () => {
+		const messages = [
+			{
+				id: "m1",
+				role: "assistant",
+				content: [{ type: "toolCall", id: "call_1", name: "listening_problem", arguments: { statement: "Track 11-16" } }],
+			},
+			{
+				id: "m2",
+				role: "toolResult",
+				toolCallId: "call_1",
+				toolName: "listening_problem",
+				content: [{ type: "text", text: "Problem posed" }],
+				details: {
+					pluginProblem: {
+						problemId: "p_1",
+						pluginId: "listening",
+						typeId: "listening",
+						contractVersion: 1,
+						label: "Listening",
+						input: { statement: "Track 11-16" },
+					},
+				},
+				isError: false,
+			},
+		] as unknown as LhMessage[];
+		assert.deepEqual(voiceLessonInput(messages, "Last year I went to Da Nang."), {
+			type: "text",
+			text: "Last year I went to Da Nang.",
+		});
 	});
 });

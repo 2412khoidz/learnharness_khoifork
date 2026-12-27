@@ -345,16 +345,19 @@ export class VoiceLessonSession {
 			if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
 		};
 
-		// Speak the current lesson prompt on the SAME persistent socket if needed
+		// Speak a brief intro/prompt on the SAME persistent socket if needed
 		if (speakOpening && frame.speech.trim()) {
 			this.onView({ phase: "preparing-speech" });
 			await new Promise<void>((resolve, reject) => {
 				let gotAudio = false;
 				let done = false;
+				let playbackTimer: ReturnType<typeof setTimeout> | undefined;
+				let deadline: ReturnType<typeof setTimeout> | undefined;
 				const finish = (err?: unknown) => {
 					if (done) return;
 					done = true;
 					clearTimeout(deadline);
+					clearTimeout(playbackTimer);
 					signal.removeEventListener("abort", onAbort);
 					socket.onmessage = null;
 					socket.onclose = null;
@@ -362,9 +365,16 @@ export class VoiceLessonSession {
 					if (err) reject(err);
 					else resolve();
 				};
+				const armInactivity = () => {
+					clearTimeout(deadline);
+					deadline = setTimeout(() => {
+						const rem = audio.remainingPlaybackMs();
+						playbackTimer = setTimeout(() => finish(), rem > 0 ? rem + 60 : 0);
+					}, 20_000);
+				};
 				const onAbort = () => finish(signal.reason);
 				signal.addEventListener("abort", onAbort, { once: true });
-				const deadline = setTimeout(() => finish(), 30_000);
+				armInactivity();
 
 				socket.onmessage = ({ data }) => {
 					let evt: { error?: unknown; serverContent?: LiveContent };
@@ -376,6 +386,7 @@ export class VoiceLessonSession {
 					for (const part of content.modelTurn?.parts ?? []) {
 						if (part.inlineData?.mimeType?.startsWith("audio/pcm") && part.inlineData.data) {
 							audio.play(part.inlineData.data);
+							armInactivity();
 							if (!gotAudio) {
 								gotAudio = true;
 								this.onView({ phase: "speaking" });
@@ -383,8 +394,9 @@ export class VoiceLessonSession {
 						}
 					}
 					if (content.turnComplete) {
+						clearTimeout(deadline);
 						const rem = audio.remainingPlaybackMs();
-						setTimeout(() => finish(), rem > 0 ? rem + 60 : 0);
+						playbackTimer = setTimeout(() => finish(), rem > 0 ? rem + 60 : 0);
 					}
 				};
 				socket.onerror = () => finish(new Error("Kết nối Gemini đã ngắt."));
@@ -394,12 +406,20 @@ export class VoiceLessonSession {
 					finish(new Error("Kết nối Gemini đã ngắt."));
 				};
 
+				const cleanSpeech = frame.speech.trim();
+				const isLong = cleanSpeech.length > 260;
 				const introDirective =
 					this.language === "bilingual"
-						? `Đọc ngắn gọn và rõ ràng câu hỏi/bài học sau để mời học viên luyện nói tiếng Anh: ${JSON.stringify(frame.speech.slice(0, 900))}`
+						? (isLong
+							? `Học viên đã nhìn thấy bài học/bài sửa trên màn hình. Hãy tóm tắt cực ngắn 1–2 câu bằng tiếng Việt rồi đặt 1 câu gợi mở ngắn bằng tiếng Anh để mời học viên luyện nói ngay (không đọc lại cả bài dài). Nội dung: ${JSON.stringify(cleanSpeech.slice(0, 700))}`
+							: `Đọc ngắn gọn và rõ ràng câu hỏi sau để mời học viên luyện nói tiếng Anh: ${JSON.stringify(cleanSpeech)}`)
 						: this.language === "en"
-							? `Read clearly and naturally to begin the speaking practice: ${JSON.stringify(frame.speech.slice(0, 900))}`
-							: `Đọc rõ ràng nội dung sau để bắt đầu lượt học: ${JSON.stringify(frame.speech.slice(0, 900))}`;
+							? (isLong
+								? `The learner already sees this lesson on screen. Give a crisp 1-2 sentence spoken intro and invite them to start speaking: ${JSON.stringify(cleanSpeech.slice(0, 700))}`
+								: `Read clearly and naturally to begin the speaking practice: ${JSON.stringify(cleanSpeech)}`)
+							: (isLong
+								? `Học viên đang thấy nội dung bài học trên màn hình. Tóm tắt ngắn 1–2 câu trọng tâm rồi mời học viên trả lời: ${JSON.stringify(cleanSpeech.slice(0, 700))}`
+								: `Đọc rõ ràng nội dung sau để bắt đầu lượt học: ${JSON.stringify(cleanSpeech)}`);
 				send({ realtimeInput: { text: introDirective } });
 			});
 			signal.throwIfAborted();
@@ -439,12 +459,33 @@ export class VoiceLessonSession {
 			const onAbort = () => fail(signal.reason);
 			signal.addEventListener("abort", onAbort, { once: true });
 
+			const armReplyInactivity = () => {
+				clearTimeout(deadline);
+				deadline = setTimeout(() => {
+					if (gotTutorAudio) {
+						const rem = audio.remainingPlaybackMs();
+						playbackTimer = setTimeout(() => {
+							this.directTurnCount += 1;
+							cleanup();
+							resolve({
+								learner: learnerRaw.trim() || "(Đã nói trực tiếp qua Gemini Live)",
+								tutor: tutorRaw.trim() || "(Gia sư đã phản hồi bằng giọng nói)",
+								audio: playback,
+								alreadyPlayed: true,
+							});
+						}, rem > 0 ? rem + 60 : 0);
+					} else {
+						fail("Gemini Live chưa phản hồi kịp lúc. Hãy thử lại.");
+					}
+				}, 25_000);
+			};
+
 			const endSpeech = () => {
 				if (ended) return false;
 				ended = true;
 				audio.mute(true);
 				this.onView({ phase: "processing" });
-				deadline = setTimeout(() => fail("Gemini Live chưa phản hồi kịp lúc. Hãy thử lại."), 35_000);
+				armReplyInactivity();
 				if (hasSpeech) send({ realtimeInput: { audioStreamEnd: true } });
 				send({ realtimeInput: { text: buildDirectTurnPrompt(this.language, frame.context, isFirst) } });
 				return true;
@@ -511,6 +552,7 @@ export class VoiceLessonSession {
 						// STREAMING PLAYBACK immediately as chunks arrive!
 						audio.play(part.inlineData.data);
 						playback.push(part.inlineData.data);
+						armReplyInactivity();
 						if (!gotTutorAudio) {
 							gotTutorAudio = true;
 							this.onView({ phase: "speaking" });

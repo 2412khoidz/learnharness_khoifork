@@ -455,23 +455,8 @@ export class SpeakingExamSession {
 				? this.audioFactory(DICTATION_SAMPLE_RATE, this.transport.workletUrl)
 				: new OralExamAudio(DICTATION_SAMPLE_RATE, this.transport.workletUrl);
 
-			// Create history chat in the background (never block Step 1 start!),
-			// AND run mic initialization + Gemini 4 Live handshake IN PARALLEL to minimize cold start!
-			this.createChatPromise = this.transport
-				.request("/api/chats", {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({
-						oralExamTopic: `${this.config.test.code}: ${this.config.test.title}`,
-					}),
-					signal,
-				})
-				.then(async (res) => {
-					const data = (await res.json().catch(() => null)) as { id?: string } | null;
-					if (res.ok && data?.id) this.chatId = data.id;
-				})
-				.catch(() => {});
-
+			// Run mic initialization + Gemini 4 Live handshake IN PARALLEL to minimize cold start!
+			// History chat is created lazily on the first actual learner answer so exiting early leaves zero empty records.
 			const openAudioPromise = this.audio
 				.open(
 					(data, rate) => this.captureHandler?.(data, rate),
@@ -974,6 +959,12 @@ export class SpeakingExamSession {
 				// STREAMING PLAYBACK: play each PCM chunk IMMEDIATELY on arrival (<1s first-byte latency!)
 				this.audio?.play(part.inlineData.data);
 				pending.audioChunks.push(part.inlineData.data);
+				if (pending.hardTimeout) {
+					clearTimeout(pending.hardTimeout);
+					pending.hardTimeout = setTimeout(() => {
+						if (!pending.settled) this.finishPendingTurnAfterPlayback(pending);
+					}, LIVE_HARD_TURN_TIMEOUT_MS);
+				}
 				if (!pending.gotAudio) {
 					pending.gotAudio = true;
 					clearTimeout(pending.watchdogTimer);
@@ -1502,8 +1493,29 @@ export class SpeakingExamSession {
 		return entries;
 	}
 
+	private ensureChatCreated(): Promise<void> {
+		if (this.chatId) return Promise.resolve();
+		if (this.createChatPromise) return this.createChatPromise;
+		this.createChatPromise = this.transport
+			.request("/api/chats", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					oralExamTopic: `${this.config.test.code}: ${this.config.test.title}`,
+				}),
+				signal: this.abort.signal,
+			})
+			.then(async (res) => {
+				const data = (await res.json().catch(() => null)) as { id?: string } | null;
+				if (res.ok && data?.id) this.chatId = data.id;
+			})
+			.catch(() => {});
+		return this.createChatPromise;
+	}
+
 	private async flushTranscriptEntries(finished: boolean, reportMarkdown?: string) {
-		await this.createChatPromise?.catch(() => {});
+		if (!this.turns.length && !reportMarkdown?.trim()) return;
+		await this.ensureChatCreated();
 		if (!this.chatId) return;
 		const all = this.buildTranscriptEntries(reportMarkdown);
 		if (!finished && this.savedEntryCount >= all.length) return;
@@ -1531,7 +1543,9 @@ export class SpeakingExamSession {
 		this.examinerThinking = false;
 		this.releaseHardware();
 		this.publish();
-		await this.createChatPromise?.catch(() => {});
+		if (this.turns.length || this.recordings.length) {
+			await this.ensureChatCreated();
+		}
 
 		// Prioritize Part 2 (main 1-2 min talk) + Part 3 clips for audio-native pronunciation grading
 		const orderedClips = [

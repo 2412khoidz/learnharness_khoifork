@@ -342,7 +342,7 @@ function readRecentSessions(chatsDir = PATHS.chats, limit = 10): MobileCompanion
 				const raw = fs.readFileSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ chatsDir, entry.file), "utf8");
 				const record = JSON.parse(raw) as ChatRecord;
 				if (!record || typeof record !== "object" || !Array.isArray(record.messages)) continue;
-				if (record.archived) continue;
+				if (record.archived || record.oralExam) continue;
 				let snippet = "";
 				for (let i = record.messages.length - 1; i >= 0; i--) {
 					const msg = record.messages[i];

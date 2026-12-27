@@ -8,6 +8,7 @@ import {
 	EyeIcon,
 	EyeOffIcon,
 	GraduationCapIcon,
+	HistoryIcon,
 	MicIcon,
 	MicOffIcon,
 	PhoneOffIcon,
@@ -30,6 +31,7 @@ import {
 	type SpeakingSpeed,
 	type SpeakingTestCard,
 } from "@/src/core";
+import { OralExamHistoryList, useOralExamHistory } from "./oral-exam-history-list";
 import { SpeakingCoachPanel } from "./speaking-coach-panel";
 import type { SpeakingCoachConfig } from "./speaking-coach-session";
 import { SpeakingExamSession, type SpeakingExamView } from "./speaking-exam-session";
@@ -54,7 +56,9 @@ export function SpeakingExamPanel({ onSwitchTab }: { onSwitchTab?: () => void })
 	const [studyMode, setStudyMode] = useState<"coach" | "mock">("coach");
 	const [coachScope, setCoachScope] = useState<SpeakingCoachScope>("part2-guided");
 	const [coachConfig, setCoachConfig] = useState<SpeakingCoachConfig | null>(null);
+	const [showHistory, setShowHistory] = useState(false);
 	const [savedMockCards, setSavedMockCards] = useState<string[]>([]);
+	const { items: historyItems, loading: historyLoading, reload: reloadHistory, remove: removeHistoryItem } = useOralExamHistory();
 	const [engine, setEngine] = useState<SpeakingEngineMode>("gemini-live");
 	const [speed, setSpeed] = useState<SpeakingSpeed>("slow");
 	const [showSubtitles, setShowSubtitles] = useState(false);
@@ -203,6 +207,7 @@ export function SpeakingExamPanel({ onSwitchTab }: { onSwitchTab?: () => void })
 		sessionRef.current = null;
 		setCoachConfig(null);
 		setView(undefined);
+		void reloadHistory();
 	}
 
 	async function handleImportDeck(file: File | undefined) {
@@ -252,17 +257,38 @@ export function SpeakingExamPanel({ onSwitchTab }: { onSwitchTab?: () => void })
 		return (
 			<section lang="vi" className="flex h-full min-h-0 flex-col">
 				<TopBar>
-					<div className="flex items-center gap-2">
-						<span className="text-sm font-semibold">Thi nói theo đề</span>
-						{onSwitchTab && (
-							<Button type="button" size="sm" variant="ghost" onClick={onSwitchTab}>
-								Ôn vấn đáp tự do
-							</Button>
-						)}
+					<div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+						<div className="flex items-center gap-2">
+							<span className="text-sm font-semibold">Thi nói & Luyện nói theo đề</span>
+							{onSwitchTab && (
+								<Button type="button" size="sm" variant="ghost" onClick={onSwitchTab}>
+									Ôn vấn đáp tự do
+								</Button>
+							)}
+						</div>
+						<Button
+							type="button"
+							size="sm"
+							variant={showHistory ? "secondary" : "ghost"}
+							onClick={() => {
+								setShowHistory((v) => !v);
+								void reloadHistory();
+							}}
+						>
+							<HistoryIcon className="size-3.5" /> Lịch sử thi ({historyItems.length})
+						</Button>
 					</div>
 				</TopBar>
 				<div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
 					<div className="mx-auto w-full max-w-3xl space-y-5">
+						{showHistory && (
+							<OralExamHistoryList
+								items={historyItems}
+								loading={historyLoading}
+								onDelete={removeHistoryItem}
+								onClose={() => setShowHistory(false)}
+							/>
+						)}
 						<div className="flex flex-wrap items-start justify-between gap-3">
 							<div>
 								<h1 className="text-2xl font-semibold tracking-tight">Luyện thi nói (Speaking Test)</h1>

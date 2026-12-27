@@ -511,7 +511,7 @@ function SessionsSidebar() {
 	}, [closeMobile, router]);
 
 	const archivedCount = useMemo(
-		() => (chats ? chats.filter((c) => c.archived).length : 0),
+		() => (chats ? chats.filter((c) => !c.oralExam && c.archived).length : 0),
 		[chats],
 	);
 
@@ -546,6 +546,9 @@ function SessionsSidebar() {
 		if (!chats) return null;
 		const q = query.trim();
 		const include = (c: ChatListItem) => {
+			// Speaking tests & oral exams live in their own history view inside /oral-exam,
+			// keeping the main Teaching / Practice sidebar uncluttered.
+			if (c.oralExam) return false;
 			if (!showArchived && !q && c.archived) return false;
 			if (showArchived && !q && !c.archived) return false;
 			if (kindFilter !== "all" && (c.kind ?? "teach") !== kindFilter) return false;
