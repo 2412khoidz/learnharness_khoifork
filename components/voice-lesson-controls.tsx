@@ -92,18 +92,25 @@ export function VoiceLessonControls({ disabled, frame, submit, onActiveChange }:
 			</Button>
 			{open && !disabled && <MenuShell anchorRef={anchor} testid="voice-lesson-menu" preferredSide="down" align="right"
 				onClose={reason => { setOpen(false); if (reason === "escape") anchor.current?.focus(); return "closed"; }}
-				menuClass="flex min-w-64 flex-col gap-1 rounded-lg border bg-popover p-1.5 shadow-xl">
-				<Button type="button" variant="ghost" className="justify-start text-left" onClick={() => start({ mode: "gemini", language: "bilingual", manualTurn: true })}>
-					Luyện nói tiếng Anh (Gia sư Live · Sửa phát âm)
-				</Button>
-				<Button type="button" variant="ghost" className="justify-start text-left" onClick={() => start({ mode: "gemini", language: "vi" })}>
-					Gemini 4 Live trực tiếp (Tiếng Việt)
-				</Button>
+				menuClass="flex min-w-72 flex-col gap-1 rounded-lg border bg-popover p-1.5 shadow-xl">
+				<div className="px-2 pt-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+					Học đúng luồng phiên (Agent chấm &amp; ra bài)
+				</div>
 				<Button type="button" variant="ghost" className="justify-start text-left" onClick={() => start({ mode: "session", language: "vi" })}>
 					Model của phiên + giọng Gemini (Tiếng Việt)
 				</Button>
 				<Button type="button" variant="ghost" className="justify-start text-left" onClick={() => start({ mode: "session", language: "en", manualTurn: true })}>
 					Model của phiên + giọng Gemini (English)
+				</Button>
+				<div className="my-1 border-t border-border" />
+				<div className="px-2 pt-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+					Trò chuyện nhanh theo bài đang mở (Gemini Live)
+				</div>
+				<Button type="button" variant="ghost" className="justify-start text-left" onClick={() => start({ mode: "gemini", language: "bilingual", manualTurn: true })}>
+					Gia sư Live song ngữ (Luyện nói &amp; sửa phát âm)
+				</Button>
+				<Button type="button" variant="ghost" className="justify-start text-left" onClick={() => start({ mode: "gemini", language: "vi" })}>
+					Gia sư Live trực tiếp (Tiếng Việt)
 				</Button>
 			</MenuShell>}
 			{view?.error && <span role="alert" className="max-w-52 text-xs text-destructive">{view.error}</span>}

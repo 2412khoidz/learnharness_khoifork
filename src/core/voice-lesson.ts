@@ -86,28 +86,47 @@ export function voiceLessonFrame(messages: readonly LhMessage[]) {
 	const assistants = messages.slice(lastAnswer + 1).filter(message => message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted");
 	const text = assistants.flatMap(message => userFacingTextOf(message.content));
 	const activeProblem = activeProblemOccurrenceOf(messages);
+	const activeProblemRecord = activeProblemOf(messages);
 	const statement = activeProblem && messages.find(message => message.id === activeProblem.messageId);
 	const problem = statement?.role === "assistant" && activeProblem && statement.content[activeProblem.contentIndex];
-	const problemText = problem && problem.type === "toolCall" && typeof problem.arguments.statement === "string" ? problem.arguments.statement : undefined;
+	const recordStatement =
+		typeof (activeProblemRecord?.input as { statement?: unknown } | undefined)?.statement === "string"
+			? (activeProblemRecord!.input as { statement: string }).statement
+			: undefined;
+	const problemText =
+		(problem && problem.type === "toolCall" && typeof problem.arguments.statement === "string" ? problem.arguments.statement : undefined)
+		?? activeProblemRecord?.pluginProblem?.input?.statement
+		?? recordStatement;
+	const activePluginProblemLabel = activeProblemRecord?.pluginProblem?.label;
 	return {
-		key: JSON.stringify([messages.at(lastAnswer)?.id, assistants.at(-1)?.id, question?.occurrence.toolCallId, activeProblem?.toolCallId]),
+		key: JSON.stringify([messages.at(lastAnswer)?.id, assistants.at(-1)?.id, question?.occurrence.toolCallId, activeProblem?.toolCallId ?? activeProblemRecord?.toolCallId]),
 		tailId: messages.at(-1)?.id ?? null,
 		speech: [...text, question?.text ?? problemText].filter(Boolean).join("\n\n"),
 		question: question?.text ?? problemText,
+		...(activePluginProblemLabel ? { activePluginProblemLabel } : {}),
 	};
 }
 
 export function voiceLessonContext(messages: readonly LhMessage[], question?: string): string {
+	const activeProblemRecord = activeProblemOf(messages);
+	const activePluginProblem = activeProblemRecord?.pluginProblem?.label;
 	const recent = messages.flatMap(message => message.role === "user" || message.role === "assistant"
-		? userFacingTextOf(message.content).map(text => ({ speaker: message.role === "user" ? "Học viên" : "Giảng viên", text: withoutLocalPaths(text).slice(-1_000) }))
-		: []).slice(-10);
+		? userFacingTextOf(message.content).map(text => ({ speaker: message.role === "user" ? "Học viên" : "Giảng viên", text: withoutLocalPaths(text).slice(-600) }))
+		: []).slice(-6);
 	const documents = messages.flatMap(message => {
 		if (message.role !== "custom" || message.customType !== "subagent-steer") return [];
 		const details = message.details as { kind?: string; result?: { brief?: unknown } } | undefined;
 		const brief = details?.result?.brief;
-		return details?.kind === "pdf" && typeof brief === "string" && !/^PDF failed:/i.test(brief) ? [withoutLocalPaths(brief).slice(0, 1_250)] : [];
+		return details?.kind === "pdf" && typeof brief === "string" && !/^PDF failed:/i.test(brief) ? [withoutLocalPaths(brief).slice(0, 1_000)] : [];
 	}).slice(-2);
-	return JSON.stringify({ recent, documents, question });
+	// Keep the currently open question/problem FIRST so downstream context slices never truncate it.
+	return JSON.stringify({
+		...(question ? { activeQuestion: withoutLocalPaths(question).slice(0, 1_000) } : {}),
+		...(activePluginProblem ? { activePluginProblem } : {}),
+		recent,
+		documents,
+		question,
+	});
 }
 
 export function voiceSpeechChunks(markdown: string): string[] {

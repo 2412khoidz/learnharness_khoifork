@@ -37,7 +37,7 @@ import {
 	saveSpeakingDeck,
 	saveSpeakingFlashcard,
 } from "../src/server/speaking-decks.ts";
-import { voiceLessonInput } from "../src/core/voice-lesson.ts";
+import { voiceLessonContext, voiceLessonFrame, voiceLessonInput } from "../src/core/voice-lesson.ts";
 import type { LhMessage } from "../src/core/native-messages.ts";
 import { dispatchPhoneVoice } from "../src/server/phone-voice.ts";
 
@@ -754,12 +754,32 @@ describe("Guided Speaking Coach (Direction 1) guides, drills, flashcards, and se
 		}
 	});
 
-	it("allows voiceLessonInput to post a regular chat message even when a plugin problem (e.g. Listening) is open", () => {
+	it("allows voiceLessonInput to post a regular chat message and prioritizes the open plugin problem in frame/context", () => {
+		const payloadSchema = { type: "object", properties: { track: { type: "string" } }, required: ["track"], additionalProperties: false };
+		const pluginProblem = {
+			protocolVersion: 1,
+			problemId: "listening-problem-1",
+			pluginId: "listening",
+			typeId: "listening",
+			label: "Listening",
+			contractVersion: 1,
+			input: {
+				statement: "Track 11-16 — After the Concert",
+				mode: "composition",
+				modelSolution: "1A 2C",
+				payload: { track: "11-16" },
+			},
+			problemSchema: payloadSchema,
+			submissionSchema: payloadSchema,
+			requiresSubmissionRefinement: false,
+			requiresProcessing: false,
+		};
 		const messages = [
 			{
 				id: "m1",
 				role: "assistant",
-				content: [{ type: "toolCall", id: "call_1", name: "listening_problem", arguments: { statement: "Track 11-16" } }],
+				stopReason: "toolUse",
+				content: [{ type: "toolCall", id: "call_1", name: "listening_problem", arguments: pluginProblem.input }],
 			},
 			{
 				id: "m2",
@@ -767,22 +787,24 @@ describe("Guided Speaking Coach (Direction 1) guides, drills, flashcards, and se
 				toolCallId: "call_1",
 				toolName: "listening_problem",
 				content: [{ type: "text", text: "Problem posed" }],
-				details: {
-					pluginProblem: {
-						problemId: "p_1",
-						pluginId: "listening",
-						typeId: "listening",
-						contractVersion: 1,
-						label: "Listening",
-						input: { statement: "Track 11-16" },
-					},
-				},
+				details: { pluginProblem },
 				isError: false,
+			},
+			{
+				id: "m3",
+				role: "assistant",
+				stopReason: "stop",
+				content: [{ type: "text", text: "An Unforgettable Trip with My Family: Last year I went to Da Nang." }],
 			},
 		] as unknown as LhMessage[];
 		assert.deepEqual(voiceLessonInput(messages, "Last year I went to Da Nang."), {
 			type: "text",
 			text: "Last year I went to Da Nang.",
 		});
+		const frame = voiceLessonFrame(messages);
+		assert.equal(frame.question, "Track 11-16 — After the Concert");
+		assert.equal(frame.activePluginProblemLabel, "Listening");
+		const ctx = voiceLessonContext(messages, frame.question);
+		assert.ok(ctx.startsWith('{"activeQuestion":"Track 11-16 — After the Concert","activePluginProblem":"Listening"'));
 	});
 });

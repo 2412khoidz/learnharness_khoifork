@@ -26,6 +26,8 @@ export interface LessonFrame {
 	key: string;
 	speech: string;
 	context: string;
+	question?: string;
+	activePluginProblemLabel?: string;
 	done?: boolean;
 }
 
@@ -440,20 +442,25 @@ export class VoiceLessonSession {
 					finish(new Error("Kết nối Gemini đã ngắt."));
 				};
 
-				const cleanSpeech = frame.speech.trim();
-				const isLong = cleanSpeech.length > 260;
-				const introDirective =
-					this.language === "bilingual"
+				const activeQuestion = frame.question?.trim() || "";
+				const pluginLabel = frame.activePluginProblemLabel?.trim();
+				const primaryText = activeQuestion || frame.speech.trim();
+				const isLong = primaryText.length > 260;
+				const introDirective = pluginLabel && activeQuestion
+					? (this.language === "en"
+						? `The learner currently has an interactive "${pluginLabel}" problem open on screen: ${JSON.stringify(activeQuestion.slice(0, 500))}. Acknowledge it in 1 short sentence and ask whether they want to discuss this exercise or practice speaking freely in English.`
+						: `Trên màn hình học viên đang mở thẻ bài tập "${pluginLabel}": ${JSON.stringify(activeQuestion.slice(0, 500))}. Hãy nhắc thật ngắn gọn trong 1–2 câu để hỏi học viên muốn trao đổi về đúng bài tập này hay muốn luyện nói tiếng Anh tự do (không tự nhảy sang chủ đề khác).`)
+					: this.language === "bilingual"
 						? (isLong
-							? `Học viên đã nhìn thấy bài học/bài sửa trên màn hình. Hãy tóm tắt cực ngắn 1–2 câu bằng tiếng Việt rồi đặt 1 câu gợi mở ngắn bằng tiếng Anh để mời học viên luyện nói ngay (không đọc lại cả bài dài). Nội dung: ${JSON.stringify(cleanSpeech.slice(0, 700))}`
-							: `Đọc ngắn gọn và rõ ràng câu hỏi sau để mời học viên luyện nói tiếng Anh: ${JSON.stringify(cleanSpeech)}`)
+							? `Học viên đang mở đề/nội dung sau trên màn hình. Hãy bám ĐÚNG đề này, tóm tắt cực ngắn 1–2 câu bằng tiếng Việt rồi đặt 1 câu gợi mở ngắn bằng tiếng Anh để mời học viên luyện nói ngay: ${JSON.stringify(primaryText.slice(0, 700))}`
+							: `Đọc ngắn gọn và rõ ràng câu hỏi/đề bài đang mở sau để mời học viên luyện nói tiếng Anh: ${JSON.stringify(primaryText)}`)
 						: this.language === "en"
 							? (isLong
-								? `The learner already sees this lesson on screen. Give a crisp 1-2 sentence spoken intro and invite them to start speaking: ${JSON.stringify(cleanSpeech.slice(0, 700))}`
-								: `Read clearly and naturally to begin the speaking practice: ${JSON.stringify(cleanSpeech)}`)
+								? `The learner sees this prompt on screen. Give a crisp 1-2 sentence spoken intro focused strictly on it and invite them to start speaking: ${JSON.stringify(primaryText.slice(0, 700))}`
+								: `Read clearly and naturally to begin speaking practice on this exact prompt: ${JSON.stringify(primaryText)}`)
 							: (isLong
-								? `Học viên đang thấy nội dung bài học trên màn hình. Tóm tắt ngắn 1–2 câu trọng tâm rồi mời học viên trả lời: ${JSON.stringify(cleanSpeech.slice(0, 700))}`
-								: `Đọc rõ ràng nội dung sau để bắt đầu lượt học: ${JSON.stringify(cleanSpeech)}`);
+								? `Học viên đang thấy đề/bài học sau trên màn hình. Tóm tắt ngắn 1–2 câu đúng trọng tâm đề này rồi mời học viên trả lời: ${JSON.stringify(primaryText.slice(0, 700))}`
+								: `Đọc rõ ràng đề/câu hỏi sau để bắt đầu lượt học: ${JSON.stringify(primaryText)}`);
 				send({ realtimeInput: { text: introDirective } });
 			});
 			signal.throwIfAborted();

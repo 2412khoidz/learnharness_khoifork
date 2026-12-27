@@ -11,6 +11,7 @@ import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { afterPathInputComposition, isPathInputComposing, PathInput } from "@/components/path-input";
 import { PhoneUploadButton } from "@/components/phone-upload-button";
+import { QuestionSpeakingCoach } from "@/components/question-speaking-coach";
 import { restoreSubmittedText, type PrepareThinkingSubmission } from "./plugin-submission-adapters";
 import { LearnerImageStrip, useLearnerImageClipboard } from "./learner-image-clipboard";
 import { cn } from "@/lib/utils";
@@ -214,19 +215,33 @@ export function PracticeDock({ viewReader, problemCallId, chatId = null, session
 				    question dock's — hint left, the SAME Button (h-9, px-3.5),
 				    one p-1 row. Corner radii concentric: shell 16 − m-1.5 (6) =
 				    field 10 − p-1 (4) = button 6. */}
-				<div className="flex items-center justify-between gap-2 p-1">
+				<div className="flex flex-wrap items-center justify-between gap-2 p-1">
 					<span aria-hidden className="pl-1.5 text-xs text-muted-foreground">
 						{compactionRunning ? "compacting session…" : "↵ submits · ⇧↵ newline"}
 					</span>
-					<PhoneUploadButton
-						editorRef={inputRef}
-						clipboard={onPrepareSubmission && !customInput ? clipboard : undefined}
-						chatId={chatId}
-						sessionLabel={sessionLabel || (typeof input.statement === "string" ? input.statement.slice(0, 48) : undefined)}
-						dockKind="practice"
-						compact
-						disabled={compactionRunning || preparing}
-					/>
+					<span className="flex min-w-0 flex-wrap items-center gap-1">
+						<PhoneUploadButton
+							editorRef={inputRef}
+							clipboard={onPrepareSubmission && !customInput ? clipboard : undefined}
+							chatId={chatId}
+							sessionLabel={sessionLabel || (typeof input.statement === "string" ? input.statement.slice(0, 48) : undefined)}
+							dockKind="practice"
+							compact
+							disabled={compactionRunning || preparing}
+						/>
+						<QuestionSpeakingCoach
+							question={typeof input.statement === "string" ? input.statement : sessionLabel || "Practice speaking prompt"}
+							disabled={compactionRunning || !!preparing}
+							onInsertAnswer={(spoken) => {
+								const cur = thinkingRef.current || thinking;
+								const next = cur.trim() ? `${cur.trimEnd()}\n${spoken}` : spoken;
+								thinkingRef.current = next;
+								editRevision.current++;
+								setThinking(next);
+								inputRef.current?.focus();
+							}}
+						/>
+					</span>
 					<Button
 						type="button"
 						data-testid="practice-send"
